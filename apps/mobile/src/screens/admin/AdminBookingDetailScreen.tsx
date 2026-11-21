@@ -46,6 +46,11 @@ import {
   formatRupees,
   sportLabel,
 } from "../../lib/format";
+import {
+  getRecentDatesIST,
+  getTodayIST,
+  shortDayLabelIST,
+} from "../../lib/ist-date";
 import type { AdminBookingsStackParamList } from "../../navigation/types";
 
 type Rt = RouteProp<AdminBookingsStackParamList, "AdminBookingDetail">;
@@ -154,7 +159,21 @@ export function AdminBookingDetailScreen() {
     cash: string;
     upi: string;
     discount: string;
-  }>({ open: false, cash: "", upi: "", discount: "" });
+    /** IST day the money arrived, "YYYY-MM-DD". Defaults to today. */
+    receivedAt: string;
+  }>({
+    open: false,
+    cash: "",
+    upi: "",
+    discount: "",
+    receivedAt: getTodayIST(),
+  });
+
+  // Two weeks of back-dating, newest first. Chips rather than a date
+  // picker: a picker needs a native module and so a store build, and
+  // this had to ship over the air. A fortnight covers "yesterday's
+  // cash" and "we forgot last week" without a keyboard.
+  const receivedDays = getRecentDatesIST(14);
 
   // Refs for the auto-scroll-to-collect-form UX. The collect form
   // mounts way down the page (after the action button stack), so on
@@ -184,21 +203,41 @@ export function AdminBookingDetailScreen() {
     discount: string;
   }) {
     shouldScrollToCollectRef.current = true;
-    setCollectModal({ open: true, ...initial });
+    // Always reopens on today. A date is a per-collection answer, and
+    // inheriting the last one is how yesterday's back-date silently
+    // becomes today's.
+    setCollectModal({ open: true, ...initial, receivedAt: getTodayIST() });
   }
 
   const markCollected = useMutation({
-    mutationFn: (vars: { cash: number; upi: number; discount: number }) =>
+    mutationFn: (vars: {
+      cash: number;
+      upi: number;
+      discount: number;
+      receivedAt: string;
+    }) =>
       adminBookingsApi.markCollected(
         params.bookingId,
         vars.cash,
         vars.upi,
         vars.discount,
+        vars.receivedAt,
       ),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       invalidate();
-      setCollectModal({ open: false, cash: "", upi: "", discount: "" });
-      Alert.alert("Collected", "Remainder marked as collected at venue.");
+      setCollectModal({
+        open: false,
+        cash: "",
+        upi: "",
+        discount: "",
+        receivedAt: getTodayIST(),
+      });
+      Alert.alert(
+        "Collected",
+        vars.receivedAt === getTodayIST()
+          ? "Remainder marked as collected at venue."
+          : `Recorded as collected on ${shortDayLabelIST(vars.receivedAt)}.`,
+      );
     },
     onError: (err) =>
       Alert.alert(
@@ -524,23 +563,46 @@ export function AdminBookingDetailScreen() {
       );
       return;
     }
+    const receivedAt = collectModal.receivedAt;
+    const backdated = receivedAt !== getTodayIST();
     const stillDue = venueDue - (cash + upi + discount);
     if (stillDue > 0) {
       Alert.alert(
         "Collect part now?",
         `Taking ${formatRupees(cash + upi + discount)} now. ` +
-          `${formatRupees(stillDue)} stays due at the venue.`,
+          `${formatRupees(stillDue)} stays due at the venue.` +
+          (backdated ? `\n\nDated ${shortDayLabelIST(receivedAt)}.` : ""),
         [
           { text: "Cancel", style: "cancel" },
           {
             text: "Collect",
-            onPress: () => markCollected.mutate({ cash, upi, discount }),
+            onPress: () =>
+              markCollected.mutate({ cash, upi, discount, receivedAt }),
           },
         ],
       );
       return;
     }
-    markCollected.mutate({ cash, upi, discount });
+    // A back-date books the money into a day that is already closed on
+    // every report, so it gets a confirmation of its own rather than
+    // going through on one tap.
+    if (backdated) {
+      Alert.alert(
+        `Collected on ${shortDayLabelIST(receivedAt)}?`,
+        `${formatRupees(cash + upi + discount)} will count as taken on ` +
+          `${shortDayLabelIST(receivedAt)}, not today.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Confirm",
+            onPress: () =>
+              markCollected.mutate({ cash, upi, discount, receivedAt }),
+          },
+        ],
+      );
+      return;
+    }
+    markCollected.mutate({ cash, upi, discount, receivedAt });
   }
 
   return (
@@ -1552,6 +1614,54 @@ export function AdminBookingDetailScreen() {
                 />
               </View>
             </View>
+            {/* Which day this money counts as taken. The balance is
+                routinely handed over at the counter and typed in later,
+                so the clock at save time is the wrong answer often
+                enough to matter — the collections report and the day's
+                takings both read this date. Today stays selected unless
+                someone changes it. */}
+            <View style={{ gap: spacing["1.5"] }}>
+              <Text variant="tiny" color={colors.zinc500} style={styles.collectLabel}>
+                RECEIVED ON
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.dayChipRow}
+              >
+                {receivedDays.map((day) => {
+                  const selected = collectModal.receivedAt === day;
+                  return (
+                    <Pressable
+                      key={day}
+                      onPress={() =>
+                        setCollectModal((st) => ({ ...st, receivedAt: day }))
+                      }
+                      style={({ pressed }) => [
+                        styles.dayChip,
+                        selected && styles.dayChipSelected,
+                        pressed && { opacity: 0.75 },
+                      ]}
+                    >
+                      <Text
+                        variant="small"
+                        weight={selected ? "700" : "600"}
+                        color={selected ? colors.yellow400 : colors.zinc400}
+                      >
+                        {shortDayLabelIST(day)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              {collectModal.receivedAt !== getTodayIST() ? (
+                <Text variant="tiny" color={colors.yellow400}>
+                  Counts as collected on{" "}
+                  {shortDayLabelIST(collectModal.receivedAt)}, not today
+                </Text>
+              ) : null}
+            </View>
             <View style={styles.collectActions}>
               <Pressable
                 onPress={() =>
@@ -1560,6 +1670,7 @@ export function AdminBookingDetailScreen() {
                     cash: "",
                     upi: "",
                     discount: "",
+                    receivedAt: getTodayIST(),
                   })
                 }
                 style={[styles.actionBtn, styles.actionBtnNeutral]}
@@ -2187,6 +2298,23 @@ const styles = StyleSheet.create({
   collectActions: {
     flexDirection: "row",
     gap: spacing["2"],
+  },
+  dayChipRow: {
+    flexDirection: "row",
+    gap: spacing["2"],
+    paddingRight: spacing["3"],
+  },
+  dayChip: {
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.zinc800,
+    backgroundColor: colors.zinc800_50,
+    paddingHorizontal: spacing["3"],
+    paddingVertical: spacing["1.5"],
+  },
+  dayChipSelected: {
+    borderColor: "rgba(251,191,36,0.45)",
+    backgroundColor: "rgba(251,191,36,0.10)",
   },
 
   auditRow: {

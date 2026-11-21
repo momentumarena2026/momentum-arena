@@ -64,6 +64,40 @@ export function getUpcomingDatesIST(count: number): string[] {
 }
 
 /**
+ * The last `count` IST days, today first, as "YYYY-MM-DD".
+ *
+ * Powers the "received on" chips when recording money that arrived
+ * before it was entered. There is no web counterpart because the web
+ * forms use a native <input type="date">; the app has no date picker
+ * without a native module, and a module would wait for a store build —
+ * chips ship over the air.
+ */
+export function getRecentDatesIST(count: number): string[] {
+  const dates: string[] = [];
+  const now = new Date();
+  for (let i = 0; i < count; i++) {
+    const d = new Date(now.getTime() - i * 86400000);
+    dates.push(d.toLocaleDateString("en-CA", { timeZone: IST_TZ }));
+  }
+  return dates;
+}
+
+/**
+ * Short chip label for one of those days: "Today", "Yesterday", else
+ * "16 Nov".
+ */
+export function shortDayLabelIST(dateStr: string): string {
+  const recent = getRecentDatesIST(2);
+  if (dateStr === recent[0]) return "Today";
+  if (dateStr === recent[1]) return "Yesterday";
+  // UTC noon, not local noon: 12:00Z is 17:30 IST on the same day from
+  // any device timezone, where local noon on a phone set far enough west
+  // lands on the next IST day and labels the chip a day late.
+  const d = new Date(dateStr + "T12:00:00Z");
+  return `${d.toLocaleDateString("en-US", { timeZone: IST_TZ, day: "numeric" })} ${d.toLocaleDateString("en-US", { timeZone: IST_TZ, month: "short" })}`;
+}
+
+/**
  * Format a "YYYY-MM-DD" string into display parts in IST.
  * Mirrors web's formatDateIST exactly.
  */

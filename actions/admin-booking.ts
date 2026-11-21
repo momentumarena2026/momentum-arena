@@ -22,6 +22,7 @@ import {
   settlementAmount,
   settlementMethod,
 } from "@/lib/booking-settlement";
+import { parseReceivedAt, istDayString } from "@/lib/settlement-date";
 import {
   restorePassForBooking,
   passMinutesValue,
@@ -294,6 +295,16 @@ export type RemainderSplit = {
   discountAmount?: number;
 };
 
+// A collection also has a DATE, which a split correction deliberately
+// does not — hence the separate type. Balances are routinely handed
+// over at the counter days after the advance and recorded later still,
+// so "when did this money arrive" cannot be read off the clock at the
+// moment someone gets round to typing it in. `YYYY-MM-DD`, IST, and
+// omitted means now. See lib/settlement-date.ts.
+export type RemainderCollection = RemainderSplit & {
+  receivedAt?: string;
+};
+
 function describeSplit(cash: number, upi: number, discount: number = 0): string {
   const parts: string[] = [];
   if (cash > 0) parts.push(`Rs.${cash} Cash`);
@@ -310,9 +321,14 @@ function describeSplit(cash: number, upi: number, discount: number = 0): string 
 // audit row in BookingEditHistory. `remainderMethod` is set to CASH or
 // UPI_QR when the collection was single-method (for back-compat with
 // display code) and left null when the collection was split.
+//
+// `split.receivedAt` ("YYYY-MM-DD", IST) back-dates the money to the day
+// it actually changed hands; omitted, it means now. It sets the
+// settlement row's receivedAt, and confirmedAt when this collection is
+// the one that completes the payment.
 export async function markRemainderCollected(
   bookingId: string,
-  split: RemainderSplit,
+  split: RemainderCollection,
 ) {
   const adminId = await requireAdmin();
 
@@ -387,6 +403,15 @@ export async function markRemainderCollected(
   }
   const stillOwed = remaining - applied;
 
+  // Which IST day this money lands in on the collections report. A
+  // balance cannot have been handed over before the booking existed,
+  // and it cannot arrive in the future.
+  const received = parseReceivedAt(split.receivedAt, {
+    notBefore: booking.createdAt,
+    notBeforeError: "That is before this booking was made",
+  });
+  if (!received.ok) return { success: false, error: received.error };
+
   const admin = await db.adminUser.findUnique({ where: { id: adminId } });
   const adminUsername = admin?.username ?? "unknown";
 
@@ -450,8 +475,14 @@ export async function markRemainderCollected(
         // Only when it isn't already set. A partial carries the ADVANCE's
         // timestamp, and overwriting that with today would move the
         // advance into a later accounting month.
+        //
+        // Stamped with the date the money ARRIVED, not the moment it was
+        // typed in. Every cash-basis figure buckets on this column, so a
+        // back-dated collection whose confirmedAt said "today" would
+        // report the same rupees on two different days depending on
+        // which screen you opened.
         ...(stillOwed <= 0 && !booking.payment!.confirmedAt
-          ? { confirmedAt: new Date(), confirmedBy: adminId }
+          ? { confirmedAt: received.date, confirmedBy: adminId }
           : {}),
       },
     });
@@ -464,11 +495,19 @@ export async function markRemainderCollected(
         // Record what was actually taken THIS time plus what is still
         // owed — "collected Rs.2000" on a part payment would misread the
         // ledger later.
+        // A back-date is part of the audit trail: this row's own
+        // createdAt says when it was entered, so the note has to say
+        // which day it was entered FOR, or the two can never be
+        // reconciled afterwards.
         note: `Collected Rs.${applied} of Rs.${remaining} at venue: ${describeSplit(
           cashAmount,
           upiAmount,
           discountAmount,
-        )}${stillOwed > 0 ? ` — Rs.${stillOwed} still due` : ""}`,
+        )}${
+          received.backdated
+            ? ` — received ${istDayString(received.date)}`
+            : ""
+        }${stillOwed > 0 ? ` — Rs.${stillOwed} still due` : ""}`,
       },
     });
     // Self-heal before appending. A booking part-collected BEFORE this
@@ -529,6 +568,7 @@ export async function markRemainderCollected(
         upiAmount,
         discountAmount,
         method: settlementMethod({ cashAmount, upiAmount, discountAmount }),
+        receivedAt: received.date,
         note: describeSplit(cashAmount, upiAmount, discountAmount),
         recordedBy: adminId,
       },

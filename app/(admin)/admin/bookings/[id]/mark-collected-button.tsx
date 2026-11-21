@@ -10,9 +10,26 @@ import {
   QrCode,
   SplitSquareHorizontal,
   Tag,
+  CalendarClock,
 } from "lucide-react";
 
 type Mode = "picker" | "split";
+
+/** Today in the browser's timezone — the desk runs on IST. */
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate(),
+  ).padStart(2, "0")}`;
+}
+
+function prettyDay(day: string) {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, (m ?? 1) - 1, d).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+  });
+}
 
 /**
  * Two-step interaction on the amber partial-payment block of the admin
@@ -24,7 +41,64 @@ type Mode = "picker" | "split";
  * On success, the parent page's router.refresh() is called so the block
  * flips to the emerald "Paid in Full" state and the list/KPI drop the
  * venue-due figure.
+ *
+ * The received date sits behind a "Received today · change" link in both
+ * modes. Collapsed by default on purpose: almost every collection is
+ * recorded the day it happens, and the Cash / UPI buttons above are
+ * one-tap controls that must stay one tap. Expanding it back-dates the
+ * money to the day it actually changed hands, which is what the
+ * collections report and the day's takings then read.
  */
+function ReceivedOnRow({
+  value,
+  onChange,
+  expanded,
+  onExpand,
+  disabled,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  expanded: boolean;
+  onExpand: () => void;
+  disabled: boolean;
+}) {
+  const isToday = value === today();
+  if (!expanded) {
+    return (
+      <button
+        onClick={onExpand}
+        disabled={disabled}
+        className="flex w-full items-center justify-center gap-1.5 text-[11px] text-zinc-500 transition-colors hover:text-zinc-300 disabled:opacity-60"
+      >
+        <CalendarClock className="h-3 w-3" />
+        Received {isToday ? "today" : prettyDay(value)}
+        <span className="text-zinc-600">· change</span>
+      </button>
+    );
+  }
+  return (
+    <label className="block space-y-1">
+      <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+        <CalendarClock className="h-2.5 w-2.5" />
+        Received on
+      </span>
+      <input
+        type="date"
+        value={value}
+        max={today()}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs font-semibold text-white focus:border-emerald-500 focus:outline-none"
+      />
+      {!isToday && (
+        <span className="block text-[10px] text-amber-300/90">
+          Counts as collected on {prettyDay(value)}, not today
+        </span>
+      )}
+    </label>
+  );
+}
+
 export function MarkCollectedButton({
   bookingId,
   remainingAmount,
@@ -42,6 +116,10 @@ export function MarkCollectedButton({
   const [cashStr, setCashStr] = useState("");
   const [upiStr, setUpiStr] = useState("");
   const [discountStr, setDiscountStr] = useState("");
+  const [receivedAt, setReceivedAt] = useState(today());
+  const [dateOpen, setDateOpen] = useState(false);
+
+  const backdated = receivedAt !== today();
 
   function openPicker() {
     if (isPending) return;
@@ -50,6 +128,8 @@ export function MarkCollectedButton({
     setCashStr("");
     setUpiStr("");
     setDiscountStr("");
+    setReceivedAt(today());
+    setDateOpen(false);
     setOpen(true);
   }
 
@@ -64,6 +144,7 @@ export function MarkCollectedButton({
         cashAmount,
         upiAmount,
         discountAmount,
+        receivedAt,
       });
       if (result.success) {
         router.refresh();
@@ -134,6 +215,13 @@ export function MarkCollectedButton({
           <SplitSquareHorizontal className="h-3.5 w-3.5" />
           Collect part, or split cash + UPI
         </button>
+        <ReceivedOnRow
+          value={receivedAt}
+          onChange={setReceivedAt}
+          expanded={dateOpen}
+          onExpand={() => setDateOpen(true)}
+          disabled={isPending}
+        />
         {!isPending && (
           <button
             onClick={() => setOpen(false)}
@@ -230,6 +318,13 @@ export function MarkCollectedButton({
           />
         </label>
       </div>
+      <ReceivedOnRow
+        value={receivedAt}
+        onChange={setReceivedAt}
+        expanded={dateOpen}
+        onExpand={() => setDateOpen(true)}
+        disabled={isPending}
+      />
       <p
         className={`text-[11px] ${
           sum === remainingAmount
@@ -264,6 +359,7 @@ export function MarkCollectedButton({
           <CheckCircle2 className="h-3.5 w-3.5" />
         )}
         Confirm split collection
+        {backdated ? ` on ${prettyDay(receivedAt)}` : ""}
       </button>
       <div className="flex items-center justify-between">
         <button
