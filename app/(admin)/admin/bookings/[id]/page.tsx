@@ -32,6 +32,11 @@ export default async function AdminBookingDetailPage({
       courtConfig: true,
       slots: { orderBy: { startHour: "asc" } },
       payment: true,
+      // The venue-side instalment ledger. Payment's remainder* columns
+      // are running totals with no date on them, so these rows are the
+      // only place the card can say WHEN each part of the balance came
+      // in — which matters now that a collection can be back-dated.
+      settlements: { orderBy: [{ receivedAt: "asc" }, { createdAt: "asc" }] },
       editHistory: { orderBy: { createdAt: "desc" } },
       recurringBooking: {
         include: {
@@ -698,6 +703,47 @@ export default async function AdminBookingDetailPage({
                     <span className="font-semibold text-emerald-400">
                       {formatPrice(collectedAtVenue)}
                     </span>
+                  </div>
+                )}
+                {/* One line per instalment, with the day it arrived.
+                    Shown even for a single row, because the date is the
+                    one thing the rows know and the totals above don't —
+                    without it the date on the collection form is
+                    write-only, and a back-date typed by mistake would
+                    sit in the collections report with nothing on the
+                    booking to check it against. Pre-ledger bookings
+                    have no rows and show nothing. */}
+                {booking.settlements.length > 0 && (
+                  <div className="space-y-0.5 border-l border-zinc-700/60 pl-2">
+                    {booking.settlements.map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex justify-between text-[11px] text-zinc-400"
+                      >
+                        <span>
+                          {s.receivedAt.toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            timeZone: "Asia/Kolkata",
+                          })}
+                          {s.cashAmount > 0 && s.upiAmount > 0
+                            ? ` · ${formatPrice(s.cashAmount)} Cash + ${formatPrice(
+                                s.upiAmount,
+                              )} UPI`
+                            : s.cashAmount > 0
+                            ? " · Cash"
+                            : s.upiAmount > 0
+                            ? " · UPI QR"
+                            : " · Discount"}
+                          {s.discountAmount > 0 && s.amount > 0
+                            ? ` + ${formatPrice(s.discountAmount)} off`
+                            : ""}
+                        </span>
+                        <span className="text-zinc-300">
+                          {formatPrice(s.amount)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
                 <div className="flex justify-between text-xs">

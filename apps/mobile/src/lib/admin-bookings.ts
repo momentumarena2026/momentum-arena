@@ -554,15 +554,21 @@ export const adminBookingsApi = {
   // Three-leg venue collection: cash + UPI + optional goodwill
   // discount. discountAmount is treated as 0 when the screen passes
   // undefined, preserving the previous two-input behaviour.
+  //
+  // `receivedAt` ("YYYY-MM-DD", IST) back-dates the money to the day it
+  // actually changed hands; omitted means now. Sent only when set, so
+  // the body stays byte-identical to the old one for a same-day
+  // collection.
   markCollected(
     id: string,
     cashAmount: number,
     upiAmount: number,
     discountAmount: number = 0,
+    receivedAt?: string,
   ): Promise<{ ok: true }> {
     return request(`/api/mobile/admin/bookings/${id}/mark-collected`, {
       method: "POST",
-      body: { cashAmount, upiAmount, discountAmount },
+      body: { cashAmount, upiAmount, discountAmount, ...(receivedAt ? { receivedAt } : {}) },
     });
   },
 

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/admin-auth";
+import { parseReceivedAt } from "@/lib/settlement-date";
 
 /**
  * Part-paid cafe orders and their catch-up payments.
@@ -138,10 +139,12 @@ export async function settleCafeOrderDue(input: {
     return { success: false, error: `That is more than the ₹${due} outstanding` };
   }
 
-  const receivedAt = input.receivedAt ? new Date(input.receivedAt) : new Date();
-  if (Number.isNaN(receivedAt.getTime())) {
-    return { success: false, error: "Enter a valid date" };
-  }
+  // Shared with the booking ledger so both read a counter-entered date
+  // the same way: IST day, no future dates, and today keeps its clock
+  // time so same-day instalments stay in order.
+  const parsedDate = parseReceivedAt(input.receivedAt);
+  if (!parsedDate.ok) return { success: false, error: parsedDate.error };
+  const receivedAt = parsedDate.date;
 
   const remaining = round2(due - amount);
 
