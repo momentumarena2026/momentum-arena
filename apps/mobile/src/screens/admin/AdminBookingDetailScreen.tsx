@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Alert,
   Pressable,
@@ -173,7 +173,21 @@ export function AdminBookingDetailScreen() {
   // picker: a picker needs a native module and so a store build, and
   // this had to ship over the air. A fortnight covers "yesterday's
   // cash" and "we forgot last week" without a keyboard.
-  const receivedDays = getRecentDatesIST(14);
+  //
+  // Rebuilt when the card opens, not on every render. Each label costs
+  // three Intl.DateTimeFormat constructions and this card re-renders on
+  // every keystroke in the amount fields — forty-odd formatters per
+  // character typed, on the counter phone. Keyed on `open` rather than
+  // built once, so a screen left open across IST midnight still offers
+  // the right "Today" the next time someone collects.
+  const receivedDays = useMemo(
+    () =>
+      getRecentDatesIST(14).map((day) => ({
+        day,
+        label: shortDayLabelIST(day),
+      })),
+    [collectModal.open],
+  );
 
   // Refs for the auto-scroll-to-collect-form UX. The collect form
   // mounts way down the page (after the action button stack), so on
@@ -1630,7 +1644,7 @@ export function AdminBookingDetailScreen() {
                 keyboardShouldPersistTaps="handled"
                 contentContainerStyle={styles.dayChipRow}
               >
-                {receivedDays.map((day) => {
+                {receivedDays.map(({ day, label }) => {
                   const selected = collectModal.receivedAt === day;
                   return (
                     <Pressable
@@ -1649,16 +1663,18 @@ export function AdminBookingDetailScreen() {
                         weight={selected ? "700" : "600"}
                         color={selected ? colors.yellow400 : colors.zinc400}
                       >
-                        {shortDayLabelIST(day)}
+                        {label}
                       </Text>
                     </Pressable>
                   );
                 })}
               </ScrollView>
-              {collectModal.receivedAt !== getTodayIST() ? (
+              {collectModal.receivedAt !== receivedDays[0].day ? (
                 <Text variant="tiny" color={colors.yellow400}>
                   Counts as collected on{" "}
-                  {shortDayLabelIST(collectModal.receivedAt)}, not today
+                  {receivedDays.find((d) => d.day === collectModal.receivedAt)
+                    ?.label ?? collectModal.receivedAt}
+                  , not today
                 </Text>
               ) : null}
             </View>
