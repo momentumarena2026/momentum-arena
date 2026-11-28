@@ -9,6 +9,7 @@ import {
   updateCafeItem,
   deleteCafeItem,
   toggleCafeItemAvailability,
+  toggleCafeItemCustomerVisibility,
 } from "@/actions/admin-cafe";
 import { CafeItemCategory } from "@prisma/client";
 import {
@@ -23,6 +24,8 @@ import {
   Sandwich,
   Package,
   Search,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { formatPrice } from "@/lib/pricing";
 
@@ -43,6 +46,10 @@ interface CafeItemRow {
   image: string | null;
   isVeg: boolean;
   isAvailable: boolean;
+  // Storefront listing — independent of isAvailable. False = the
+  // item is sellable at the counter but hidden from /cafe, the app
+  // and the printable menu. See lib/cafe-visibility.ts.
+  isCustomerVisible: boolean;
   sortOrder: number;
   tags: string[];
 }
@@ -85,6 +92,9 @@ const EMPTY_FORM = {
   quantity: "",
   image: "",
   isVeg: true,
+  // New items are listed to customers by default — hiding one is the
+  // deliberate choice, not the accident.
+  isCustomerVisible: true,
   tags: "",
 };
 
@@ -96,6 +106,9 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
   const [editingItem, setEditingItem] = useState<CafeItemRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [togglingVisibleId, setTogglingVisibleId] = useState<string | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
@@ -137,6 +150,7 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
           item.tags.join(" "),
           item.category,
           item.isVeg ? "veg vegetarian" : "non-veg nonveg",
+          item.isCustomerVisible ? "" : "counter only hidden staff",
         ]
           .join(" ")
           .toLowerCase();
@@ -186,6 +200,7 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
       quantity: item.quantity != null ? String(item.quantity) : "",
       image: item.image || "",
       isVeg: item.isVeg,
+      isCustomerVisible: item.isCustomerVisible,
       tags: item.tags.join(", "),
     });
     setShowForm(true);
@@ -286,6 +301,7 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
         quantity: quantityValue,
         image: form.image || null,
         isVeg: form.isVeg,
+        isCustomerVisible: form.isCustomerVisible,
         tags,
       });
       if (!result.success) {
@@ -303,6 +319,7 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
         quantity: quantityValue,
         image: form.image || undefined,
         isVeg: form.isVeg,
+        isCustomerVisible: form.isCustomerVisible,
         tags,
       });
       if (!result.success) {
@@ -323,6 +340,16 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
     setTogglingId(id);
     await toggleCafeItemAvailability(id);
     setTogglingId(null);
+    router.refresh();
+  };
+
+  // Storefront listing. Deliberately a separate handler from
+  // handleToggle: flipping this OFF keeps the item sellable at the
+  // counter, flipping availability OFF does not.
+  const handleToggleVisible = async (id: string) => {
+    setTogglingVisibleId(id);
+    await toggleCafeItemCustomerVisibility(id);
+    setTogglingVisibleId(null);
     router.refresh();
   };
 
@@ -676,6 +703,39 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
                 {form.isVeg ? "Vegetarian" : "Non-Vegetarian"}
               </span>
             </label>
+            {/* Storefront listing. Separate from availability on
+                purpose: unticking this keeps the item fully sellable
+                from the admin create-order screen — it just stops
+                customers seeing it. The hint spells that out because
+                "hidden" otherwise reads as "switched off". */}
+            <label className="flex items-start gap-2 text-sm text-zinc-300 cursor-pointer sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={form.isCustomerVisible}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    isCustomerVisible: e.target.checked,
+                  }))
+                }
+                className="mt-0.5 rounded border-zinc-600 bg-zinc-800 text-emerald-500"
+              />
+              <span>
+                <span className="flex items-center gap-1.5">
+                  {form.isCustomerVisible ? (
+                    <Eye className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <EyeOff className="h-3.5 w-3.5 text-amber-400" />
+                  )}
+                  Show on website &amp; app
+                </span>
+                <span className="mt-0.5 block text-[11px] text-zinc-500">
+                  {form.isCustomerVisible
+                    ? "Customers can see and order this item."
+                    : "Counter only — hidden from customers, but staff can still add it to a walk-in order."}
+                </span>
+              </span>
+            </label>
           </div>
 
           {error && <p className="text-sm text-red-400">{error}</p>}
@@ -788,6 +848,17 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
                               Prep
                             </span>
                           )}
+                          {/* Counter-only marker. Only rendered in
+                              the hidden state — a badge on every
+                              listed item would be noise, and the
+                              exception is what the admin needs to
+                              spot while scanning. */}
+                          {!item.isCustomerVisible && (
+                            <span className="shrink-0 inline-flex items-center gap-1 rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-orange-300">
+                              <EyeOff className="h-2.5 w-2.5" />
+                              Counter only
+                            </span>
+                          )}
                         </div>
                         {item.description && (
                           <p className="mt-1 text-xs text-zinc-500 line-clamp-2">
@@ -836,27 +907,79 @@ export function CafeMenuClient({ items }: { items: CafeItemRow[] }) {
                           </div>
                         )}
                       </div>
-                      <div className="flex flex-col items-end gap-2">
+                      {/* Two independent switches, labelled now
+                          that there is more than one:
+                            Selling  → isAvailable. Off retires the
+                                       item everywhere, counter
+                                       included.
+                            On menu  → isCustomerVisible. Off hides
+                                       it from customers only; staff
+                                       can still sell it.
+                          Order matters — Selling sits above because
+                          it is the wider of the two. */}
+                      <div className="flex shrink-0 flex-col items-end gap-2">
                         <button
                           onClick={() => openEdit(item)}
                           className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-white transition-colors"
+                          title="Edit item"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         <button
                           onClick={() => handleToggle(item.id)}
                           disabled={togglingId === item.id}
-                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                            item.isAvailable ? "bg-emerald-600" : "bg-zinc-700"
-                          }`}
+                          title={
+                            item.isAvailable
+                              ? "Selling. Turn off to retire the item everywhere, counter included."
+                              : "Not selling. Turn on to put it back on sale."
+                          }
+                          className="flex items-center gap-1.5 disabled:opacity-50"
                         >
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                            Selling
+                          </span>
                           <span
-                            className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                              item.isAvailable
-                                ? "translate-x-5"
-                                : "translate-x-1"
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              item.isAvailable ? "bg-emerald-600" : "bg-zinc-700"
                             }`}
-                          />
+                          >
+                            <span
+                              className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                                item.isAvailable
+                                  ? "translate-x-5"
+                                  : "translate-x-1"
+                              }`}
+                            />
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => handleToggleVisible(item.id)}
+                          disabled={togglingVisibleId === item.id}
+                          title={
+                            item.isCustomerVisible
+                              ? "Listed on the website & app. Turn off to make it counter-only."
+                              : "Counter only — customers can't see it, staff can still sell it."
+                          }
+                          className="flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                            On menu
+                          </span>
+                          <span
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              item.isCustomerVisible
+                                ? "bg-sky-600"
+                                : "bg-zinc-700"
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                                item.isCustomerVisible
+                                  ? "translate-x-5"
+                                  : "translate-x-1"
+                              }`}
+                            />
+                          </span>
                         </button>
                       </div>
                     </div>

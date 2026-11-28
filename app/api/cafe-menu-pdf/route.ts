@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { customerVisibleCafeItem } from "@/lib/cafe-visibility";
 import { jsPDF } from "jspdf";
 import fs from "fs";
 import path from "path";
@@ -291,8 +292,11 @@ function drawFooter(doc: jsPDF, pw: number, ph: number, margin: number, pageNum:
 // ── Generator ──────────────────────────────────────────────────────
 
 export async function GET() {
+  // Printable menu = a customer-facing surface, so it follows the
+  // same storefront rule as /cafe. A counter-only item must not be
+  // printed on the board.
   const items = await db.cafeItem.findMany({
-    where: { isAvailable: true },
+    where: customerVisibleCafeItem(),
     orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }],
   });
 

@@ -62,6 +62,8 @@ export async function PATCH(
   if (b.quantity !== undefined)
     data.quantity = b.quantity === null ? null : Math.trunc(Number(b.quantity));
   if (b.isVeg !== undefined) data.isVeg = !!b.isVeg;
+  if (b.isCustomerVisible !== undefined)
+    data.isCustomerVisible = !!b.isCustomerVisible;
   if (b.tags !== undefined)
     data.tags = Array.isArray(b.tags) ? b.tags.map((t) => String(t)) : [];
 

@@ -59,6 +59,11 @@ export default async function AdminCafeMenuPage() {
           image: item.image,
           isVeg: item.isVeg,
           isAvailable: item.isAvailable,
+          // Storefront listing. `?? true` for the same reason the
+          // nullable columns above are guarded — the column is newer
+          // than some callers/fixtures, and "missing" must read as
+          // the default (listed), never as hidden.
+          isCustomerVisible: item.isCustomerVisible ?? true,
           sortOrder: item.sortOrder,
           tags: item.tags,
         }))}
