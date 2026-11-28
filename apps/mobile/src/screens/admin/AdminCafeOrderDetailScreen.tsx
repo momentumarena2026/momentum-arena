@@ -10,6 +10,8 @@ import {
   settleCafeOrderDue,
   addOrderItems,
   cancelOrderItems,
+  deleteCafeSettlement,
+  updateCafeSettlement,
   getOrderHistory,
   type CafeOrderEdit,
   type CafeDue,
@@ -85,6 +87,13 @@ export function AdminCafeOrderDetailScreen() {
   const [payDiscount, setPayDiscount] = useState("");
   const [payStatus, setPayStatus] = useState<CafePaymentStatus>("COMPLETED");
   const [paySplitShown, setPaySplitShown] = useState(false);
+
+  // ── Correcting one recorded instalment ─────────────────────────
+  const [editSettlementId, setEditSettlementId] = useState<string | null>(null);
+  const [sCash, setSCash] = useState("");
+  const [sUpi, setSUpi] = useState("");
+  const [sDate, setSDate] = useState("");
+  const [sNote, setSNote] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
   const [collecting, setCollecting] = useState(false);
   const [cash, setCash] = useState("");
@@ -163,6 +172,68 @@ export function AdminCafeOrderDetailScreen() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function openSettlementEditor(s: CafeDue["settlements"][number]) {
+    setError(null);
+    setEditSettlementId(s.id);
+    setSCash(s.cashAmount ? String(s.cashAmount) : "");
+    setSUpi(s.upiAmount ? String(s.upiAmount) : "");
+    // istDateKeyOf, not a slice of the ISO string: between midnight
+    // and 05:30 IST the UTC day is still yesterday, and feeding that
+    // back on save walks the instalment a day earlier each edit.
+    setSDate(istDateKeyOf(s.receivedAt));
+    setSNote(s.note ?? "");
+  }
+
+  async function saveSettlement() {
+    if (!editSettlementId) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await updateCafeSettlement({
+        settlementId: editSettlementId,
+        cashAmount: Number(sCash) || 0,
+        upiAmount: Number(sUpi) || 0,
+        receivedAt: sDate,
+        note: sNote.trim() || undefined,
+      });
+      setEditSettlementId(null);
+      await Promise.all([loadDue(), loadHistory()]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save the instalment");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function confirmRemoveSettlement(id: string, amount: number) {
+    Alert.alert(
+      "Remove this instalment?",
+      `The order's balance goes back up by ${formatRupees(amount)}. This cannot be undone.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () => {
+            setError(null);
+            setBusy(true);
+            deleteCafeSettlement(id)
+              .then(async () => {
+                setEditSettlementId(null);
+                await Promise.all([loadDue(), loadHistory()]);
+              })
+              .catch((e) =>
+                setError(
+                  e instanceof Error ? e.message : "Could not remove it",
+                ),
+              )
+              .finally(() => setBusy(false));
+          },
+        },
+      ],
+    );
   }
 
   async function openPaymentEditor() {
@@ -673,12 +744,19 @@ export function AdminCafeOrderDetailScreen() {
         </View>
       </View>
 
-      {/* Outstanding balance — only when there is one. */}
-      {due && due.dueAmount > 0 && (
-        <View style={[styles.card, styles.dueCard]}>
+      {/* Balance + the instalments against it. Rendered when money is
+          owed OR when instalments exist: a settled order's list is the
+          only place a mis-recorded instalment can be corrected. */}
+      {due && (due.dueAmount > 0 || due.settlements.length > 0) && (
+        <View style={[styles.card, due.dueAmount > 0 ? styles.dueCard : null]}>
           <View style={styles.rowBetween}>
-            <Text weight="700" color={colors.foreground}>Pending</Text>
-            <Text weight="700" color={colors.yellow400}>
+            <Text weight="700" color={colors.foreground}>
+              {due.dueAmount > 0 ? "Pending" : "Balance cleared"}
+            </Text>
+            <Text
+              weight="700"
+              color={due.dueAmount > 0 ? colors.yellow400 : colors.emerald400}
+            >
               {formatRupees(due.dueAmount)}
             </Text>
           </View>
@@ -686,7 +764,86 @@ export function AdminCafeOrderDetailScreen() {
             {formatRupees(due.collectedAtCounter)} at the counter
             {due.collectedLater > 0 ? ` · ${formatRupees(due.collectedLater)} later` : ""}
           </Text>
-          {collecting ? (
+
+          {/* Each instalment, tappable to correct. */}
+          {due.settlements.map((st) =>
+            editSettlementId === st.id ? (
+              <View key={st.id} style={{ marginTop: 8, gap: spacing["2"] }}>
+                <View style={styles.row}>
+                  <TextInput style={styles.input} keyboardType="numeric" placeholder="Cash ₹" placeholderTextColor={colors.zinc600} value={sCash} onChangeText={setSCash} />
+                  <TextInput style={styles.input} keyboardType="numeric" placeholder="UPI ₹" placeholderTextColor={colors.zinc600} value={sUpi} onChangeText={setSUpi} />
+                </View>
+                <Text variant="tiny" color={colors.zinc500}>
+                  Received on — revenue books on this day, not today.
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <View style={styles.row}>
+                    {getRecentDatesIST(14).map((d) => (
+                      <Pressable
+                        key={d}
+                        onPress={() => setSDate(d)}
+                        style={[styles.btn, sDate === d && styles.btnActive]}
+                      >
+                        <Text
+                          variant="small"
+                          color={sDate === d ? colors.emerald400 : colors.zinc400}
+                        >
+                          {shortDayLabelIST(d)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </ScrollView>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Note (optional)"
+                  placeholderTextColor={colors.zinc600}
+                  value={sNote}
+                  onChangeText={setSNote}
+                />
+                <View style={styles.row}>
+                  <Pressable disabled={busy} onPress={() => void saveSettlement()} style={styles.btn}>
+                    <Text variant="small" color={colors.emerald400}>Save instalment</Text>
+                  </Pressable>
+                  <Pressable onPress={() => setEditSettlementId(null)} style={styles.btn}>
+                    <Text variant="small" color={colors.zinc400}>Cancel</Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => confirmRemoveSettlement(st.id, st.amount)}
+                    style={styles.btn}
+                  >
+                    <Text variant="small" color={colors.destructive}>Remove</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <Pressable
+                key={st.id}
+                onPress={() => openSettlementEditor(st)}
+                hitSlop={4}
+                style={{ marginTop: 6 }}
+              >
+                <Text variant="small" color={colors.zinc400}>
+                  {new Date(st.receivedAt).toLocaleDateString("en-IN", {
+                    day: "numeric", month: "short", timeZone: "Asia/Kolkata",
+                  })}
+                  {" — "}
+                  <Text variant="small" color={colors.zinc300}>
+                    {formatRupees(st.amount)}
+                  </Text>
+                  {st.cashAmount > 0 && st.upiAmount > 0
+                    ? ` (${formatRupees(st.cashAmount)} cash + ${formatRupees(st.upiAmount)} UPI)`
+                    : st.cashAmount > 0
+                      ? " cash"
+                      : " UPI"}
+                  {st.note ? ` · ${st.note}` : ""}
+                  <Text variant="small" color={colors.zinc600}>{"  ·  tap to correct"}</Text>
+                </Text>
+              </Pressable>
+            ),
+          )}
+          {due.dueAmount <= 0 ? null : collecting ? (
             <>
               <View style={styles.row}>
                 <TextInput style={styles.input} placeholder="Cash ₹" keyboardType="numeric" placeholderTextColor={colors.zinc600} value={cash} onChangeText={setCash} />

@@ -86,6 +86,8 @@ const EDIT_TYPE_CONFIG: Record<string, { color: string; label: string }> = {
   PAYMENT_SPLIT_UPDATED: { color: "text-sky-400", label: "Split Re-attributed" },
   NOTE_EDITED: { color: "text-indigo-400", label: "Note Edited" },
   ORDER_DATE_CHANGED: { color: "text-teal-400", label: "Date Changed" },
+  SETTLEMENT_EDITED: { color: "text-sky-400", label: "Instalment Corrected" },
+  SETTLEMENT_DELETED: { color: "text-red-400", label: "Instalment Removed" },
 };
 
 export interface PaymentInfo {

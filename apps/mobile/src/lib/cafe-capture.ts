@@ -245,3 +245,80 @@ export function resolveCaptureEdit(
     },
   };
 }
+
+// ── Settlement instalments ───────────────────────────────────────
+//
+// A settlement is money that arrived AFTER the counter sale, on its
+// own date. Correcting one is the same class of problem as correcting
+// the counter capture, with one extra constraint: the instalment's
+// slices are all money (there is no discount slice — a write-off is
+// not something a customer hands over later), so cash + UPI IS the
+// amount rather than adding up to it.
+
+export interface SettlementEdit {
+  totalAmount: number;
+  /** What the counter took, if its status counts (see countsAsCaptured). */
+  counterCaptured: number;
+  /** Every OTHER settlement on the order — this one excluded. */
+  otherSettlements: number;
+  cashAmount: number;
+  upiAmount: number;
+}
+
+export interface SettlementResolved {
+  amount: number;
+  cashAmount: number;
+  upiAmount: number;
+  /** Dominant slice, for at-a-glance display. Matches settleCafeOrderDue. */
+  method: "CASH" | "UPI_QR";
+  /** Still owed once this instalment is what it is about to become. */
+  dueAfter: number;
+}
+
+/**
+ * Validate and resolve an edit to one instalment.
+ *
+ * The ceiling is the whole point: counter + every instalment can never
+ * exceed the bill. `settleCafeOrderDue` enforces it when money is
+ * first recorded; without the same rule on the edit path, correcting
+ * an instalment upward is a back door to booking revenue the venue
+ * never received.
+ */
+export function resolveSettlementEdit(
+  edit: SettlementEdit,
+): { ok: true; value: SettlementResolved } | { ok: false; error: string } {
+  const cash = round2(Math.max(0, edit.cashAmount || 0));
+  const upi = round2(Math.max(0, edit.upiAmount || 0));
+  if (![cash, upi].every(Number.isFinite)) {
+    return { ok: false, error: "Enter a valid cash or UPI amount" };
+  }
+  const amount = round2(cash + upi);
+  if (amount <= 0) {
+    return {
+      ok: false,
+      error: "Enter a cash or UPI amount — to remove the instalment, delete it",
+    };
+  }
+
+  const alreadyCounted = round2(
+    Math.max(0, edit.counterCaptured) + Math.max(0, edit.otherSettlements),
+  );
+  const headroom = round2(edit.totalAmount - alreadyCounted);
+  if (amount - headroom > 0.01) {
+    return {
+      ok: false,
+      error: `That is more than the ₹${headroom} still unaccounted for on this ₹${edit.totalAmount} order`,
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      amount,
+      cashAmount: cash,
+      upiAmount: upi,
+      method: upi > cash ? "UPI_QR" : "CASH",
+      dueAfter: Math.max(0, round2(headroom - amount)),
+    },
+  };
+}
