@@ -7,24 +7,33 @@ import { CheckCircle2, Loader2, SplitSquareHorizontal, Tag } from "lucide-react"
 
 /**
  * Re-attribute the already-collected cafe payment between Cash,
- * UPI and Discount. Direct port of the booking-side
- * EditSplitButton — appears on the green "Paid in Full" block of
- * a COMPLETED cafe payment.
+ * UPI and Discount. Shown on a COMPLETED or PARTIAL payment that was
+ * taken as a mixed tender.
  *
- * Validation rules mirror the booking action's:
- *   - sum(cash + upi + discount) must equal order total
+ * Rules:
+ *   - sum(cash + upi + discount) must equal the CAPTURED amount
+ *     (CafePayment.amount), not the order total. On a fully-paid
+ *     order they are the same number; on a part-paid one, or one
+ *     whose balance arrived later as settlement rows, they are not —
+ *     and admin-collections reads these slices straight out as the
+ *     day's cash and online takings, so summing to the total would
+ *     book money the venue never held.
  *   - cash + upi must be > 0 (100%-discount = refund-shaped, rejected)
  *   - new triple must differ from the prior triple (no-op detection)
+ *
+ * To change the captured amount ITSELF, use Edit Payment — it moves
+ * the figure and these slices together so they cannot disagree.
  */
 export function EditCafeSplitButton({
   orderId,
-  totalAmount,
+  capturedAmount,
   initialCash,
   initialUpi,
   initialDiscount,
 }: {
   orderId: string;
-  totalAmount: number;
+  /** CafePayment.amount — what the counter actually took. */
+  capturedAmount: number;
   initialCash: number;
   initialUpi: number;
   initialDiscount: number;
@@ -81,7 +90,7 @@ export function EditCafeSplitButton({
     cashValid &&
     upiValid &&
     discountValid &&
-    Math.abs(sum - totalAmount) < 0.01 &&
+    Math.abs(sum - capturedAmount) < 0.01 &&
     cashN + upiN > 0 &&
     diffsFromInitial;
 
@@ -105,7 +114,7 @@ export function EditCafeSplitButton({
   return (
     <div className="mt-2 space-y-2">
       <p className="text-[11px] font-medium text-amber-200">
-        Re-attribute ₹{totalAmount.toLocaleString("en-IN")}:
+        Re-attribute the ₹{capturedAmount.toLocaleString("en-IN")} collected:
       </p>
       <div className="grid grid-cols-3 gap-2">
         <label className="space-y-1">
@@ -160,14 +169,14 @@ export function EditCafeSplitButton({
       </div>
       <p
         className={`text-[11px] ${
-          Math.abs(sum - totalAmount) < 0.01
+          Math.abs(sum - capturedAmount) < 0.01
             ? "text-emerald-400"
-            : sum > totalAmount
+            : sum > capturedAmount
             ? "text-red-400"
             : "text-zinc-500"
         }`}
       >
-        Sum: ₹{sum.toLocaleString("en-IN")} / ₹{totalAmount.toLocaleString("en-IN")}
+        Sum: ₹{sum.toLocaleString("en-IN")} / ₹{capturedAmount.toLocaleString("en-IN")}
         {discountN > 0 ? (
           <span className="ml-2 text-zinc-500">
             (collected ₹{(cashN + upiN).toLocaleString("en-IN")})

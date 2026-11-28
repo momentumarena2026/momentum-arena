@@ -2,6 +2,7 @@
 
 import { after } from "next/server";
 import { db } from "@/lib/db";
+import { resolveCaptureEdit } from "@/lib/cafe-capture";
 import { istDateKey } from "@/lib/ist";
 import { resolveOrderDate } from "@/lib/cafe-order-date";
 import { requireAdmin } from "@/lib/admin-auth";
@@ -1361,7 +1362,25 @@ export async function updateCafePayment(
       | "COMPLETED"
       | "FAILED"
       | "REFUNDED";
+    /**
+     * What was actually taken AT THE COUNTER — not the order total.
+     * Correcting this is the whole point of the editor: ring up
+     * ₹993 when it was really ₹913 and the ₹80 "pending" is a lie
+     * until someone can fix the figure.
+     */
     amount?: number;
+    /**
+     * How that captured amount breaks down. Pass it whenever
+     * `amount` changes on a payment that carries a split, or the
+     * columns contradict each other (see the guard below). `null`
+     * clears the split back to a single-method payment.
+     */
+    split?: {
+      cashAmount?: number;
+      upiAmount?: number;
+      discountAmount?: number;
+    } | null;
+    razorpayPaymentId?: string | null;
     utrNumber?: string | null;
     refundReason?: string | null;
   },
@@ -1370,7 +1389,7 @@ export async function updateCafePayment(
   try {
     const order = await db.cafeOrder.findUnique({
       where: { id: orderId },
-      include: { payment: true },
+      include: { payment: true, settlements: { select: { amount: true } } },
     });
     if (!order) return { success: false, error: "Order not found" };
     if (!order.payment) {
@@ -1382,7 +1401,30 @@ export async function updateCafePayment(
     }
 
     const prev = order.payment;
+
+    // All the arithmetic and every refusal live in lib/cafe-capture.ts
+    // so this action and the admin form apply the same rules, and so
+    // tests/cafe-capture.test.ts can pin them without a database. The
+    // invariant that matters: a split adds up to the CAPTURED amount,
+    // because admin-collections reads those slices straight out as the
+    // day's cash and online takings.
+    const resolved = resolveCaptureEdit({
+      totalAmount: order.totalAmount,
+      settledLater: order.settlements.reduce((sum, st) => sum + st.amount, 0),
+      prev: {
+        amount: prev.amount,
+        splitCashAmount: prev.splitCashAmount,
+        splitUpiAmount: prev.splitUpiAmount,
+        splitDiscountAmount: prev.splitDiscountAmount,
+      },
+      amount: data.amount,
+      split: data.split,
+    });
+    if (!resolved.ok) return { success: false, error: resolved.error };
+    const { amount: nextAmount, split: splitPatch, splitNote } = resolved.value;
+
     const next: Record<string, unknown> = {};
+    if (splitPatch) Object.assign(next, splitPatch);
     if (data.method !== undefined) next.method = data.method;
     if (data.status !== undefined) {
       next.status = data.status;
@@ -1395,9 +1437,18 @@ export async function updateCafePayment(
         next.refundedBy = admin.id;
       }
     }
-    if (data.amount !== undefined) next.amount = data.amount;
+    if (data.amount !== undefined) next.amount = nextAmount;
+    if (data.razorpayPaymentId !== undefined)
+      next.razorpayPaymentId = data.razorpayPaymentId;
     if (data.utrNumber !== undefined) next.utrNumber = data.utrNumber;
     if (data.refundReason !== undefined) next.refundReason = data.refundReason;
+
+    // `confirmedAt` is deliberately NOT touched when an existing
+    // figure is corrected. A correction moves money between columns,
+    // never between days — the same rule the booking ledger holds
+    // (gotcha 32). The money was taken when it was taken; only the
+    // PENDING → COMPLETED transition above, where there was no date
+    // at all, stamps one.
 
     // Composable note describing what changed — surfaces in the
     // edit-history timeline so the staff can audit who flipped a
@@ -1409,11 +1460,16 @@ export async function updateCafePayment(
       data.status && prev.status !== data.status
         ? `status ${prev.status} → ${data.status}`
         : null,
-      data.amount !== undefined && prev.amount !== data.amount
-        ? `amount ${prev.amount} → ${data.amount}`
+      data.amount !== undefined && prev.amount !== nextAmount
+        ? `captured ₹${prev.amount} → ₹${nextAmount}`
         : null,
+      splitNote,
       data.utrNumber !== undefined && (prev.utrNumber ?? null) !== data.utrNumber
         ? `UTR ${prev.utrNumber ?? "(blank)"} → ${data.utrNumber ?? "(blank)"}`
+        : null,
+      data.razorpayPaymentId !== undefined &&
+      (prev.razorpayPaymentId ?? null) !== data.razorpayPaymentId
+        ? `Razorpay ID ${prev.razorpayPaymentId ?? "(blank)"} → ${data.razorpayPaymentId ?? "(blank)"}`
         : null,
     ]
       .filter(Boolean)
@@ -1432,7 +1488,7 @@ export async function updateCafePayment(
           adminUsername: admin.username,
           editType: "PAYMENT_EDITED",
           previousAmount: prev.amount,
-          newAmount: data.amount ?? prev.amount,
+          newAmount: nextAmount,
           note: `Payment edit — ${changeNote}`,
         },
       }),
@@ -1602,7 +1658,13 @@ export async function updateCafePaymentSplit(
     if (!order.payment) {
       return { success: false, error: "Order has no payment record" };
     }
-    if (order.payment.status !== "COMPLETED") {
+    // PARTIAL counts too: a part-paid order's counter money is just as
+    // real, and refusing it here was why a half-paid order had no way to
+    // correct how its collection was tendered.
+    if (
+      order.payment.status !== "COMPLETED" &&
+      order.payment.status !== "PARTIAL"
+    ) {
       return {
         success: false,
         error: "Can only edit the split on a collected payment",
@@ -1613,12 +1675,20 @@ export async function updateCafePaymentSplit(
     const upi = Math.max(0, split.upiAmount ?? 0);
     const discount = Math.max(0, split.discountAmount ?? 0);
     const sum = cash + upi + discount;
-    const totalDue = order.totalAmount;
+    // The slices describe what was taken AT THE COUNTER, so they add up
+    // to CafePayment.amount — not to the order total. On a fully-paid
+    // order the two are the same number, which is why summing to the
+    // total looked right. They part company the moment an order is
+    // part-paid, or settled later: the counter row keeps its original
+    // figure while the balance arrives as settlement rows, so demanding
+    // the total here would have inflated the cash/UPI columns that
+    // admin-collections reads straight out as the day's takings.
+    const captured = order.payment.amount;
 
-    if (Math.abs(sum - totalDue) > 0.01) {
+    if (Math.abs(sum - captured) > 0.01) {
       return {
         success: false,
-        error: `Split must sum to ₹${totalDue} (got ₹${sum})`,
+        error: `Split must sum to the captured ₹${captured} (got ₹${sum})`,
       };
     }
     if (cash + upi <= 0) {
