@@ -14,7 +14,15 @@ import {
   type CafeOrderEdit,
   type CafeDue,
   type CafeOrderHistoryRow,
+  type CafePaymentDetail,
+  type CafePaymentStatus,
 } from "../../lib/admin-cafe";
+import {
+  countsAsCaptured,
+  pendingAfterCapture,
+  round2,
+  statusForCapture,
+} from "../../lib/cafe-capture";
 import type { AdminCafeStackParamList } from "../../navigation/types";
 import {
   getRecentDatesIST,
@@ -64,6 +72,19 @@ export function AdminCafeOrderDetailScreen() {
   const [editing, setEditing] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [editingDate, setEditingDate] = useState(false);
+
+  // ── Edit Payment ───────────────────────────────────────────────
+  // Fetched rather than taken from the order row: the row carries the
+  // method and status but not the CAPTURED amount or its split, and
+  // those are the figures being corrected.
+  const [payInfo, setPayInfo] = useState<CafePaymentDetail | null>(null);
+  const [editingPay, setEditingPay] = useState(false);
+  const [payAmount, setPayAmount] = useState("");
+  const [payCash, setPayCash] = useState("");
+  const [payUpi, setPayUpi] = useState("");
+  const [payDiscount, setPayDiscount] = useState("");
+  const [payStatus, setPayStatus] = useState<CafePaymentStatus>("COMPLETED");
+  const [paySplitShown, setPaySplitShown] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [collecting, setCollecting] = useState(false);
   const [cash, setCash] = useState("");
@@ -139,6 +160,72 @@ export function AdminCafeOrderDetailScreen() {
       await loadHistory();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not change the date");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openPaymentEditor() {
+    setError(null);
+    setBusy(true);
+    try {
+      const info = await adminCafeApi.getPayment(order.id);
+      setPayInfo(info);
+      const p = info.payment;
+      if (!p) {
+        setError("This order has no payment record to edit");
+        return;
+      }
+      setPayAmount(String(p.amount));
+      setPayCash(p.splitCashAmount != null ? String(p.splitCashAmount) : "");
+      setPayUpi(p.splitUpiAmount != null ? String(p.splitUpiAmount) : "");
+      setPayDiscount(
+        p.splitDiscountAmount != null && p.splitDiscountAmount > 0
+          ? String(p.splitDiscountAmount)
+          : "",
+      );
+      setPayStatus(p.status);
+      setPaySplitShown(false);
+      setEditingPay(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load the payment");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePayment() {
+    if (!payInfo?.payment) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const prev = payInfo.payment;
+      const hadSplit =
+        prev.splitCashAmount !== null ||
+        prev.splitUpiAmount !== null ||
+        prev.splitDiscountAmount !== null;
+      const splitShown = hadSplit || paySplitShown;
+
+      await adminCafeApi.updatePayment(order.id, {
+        amount: round2(Number(payAmount) || 0),
+        status: payStatus,
+        split: splitShown
+          ? {
+              cashAmount: Number(payCash) || 0,
+              upiAmount: Number(payUpi) || 0,
+              discountAmount: Number(payDiscount) || 0,
+            }
+          : hadSplit
+            ? null
+            : undefined,
+      });
+      setEditingPay(false);
+      setOrder((o) => ({ ...o, paymentStatus: payStatus }));
+      await Promise.all([loadDue(), loadHistory()]);
+    } catch (e) {
+      // The server's refusal is the useful message here — it names the
+      // ceiling or the figure the slices must reach.
+      setError(e instanceof Error ? e.message : "Could not save the payment");
     } finally {
       setBusy(false);
     }
@@ -341,7 +428,15 @@ export function AdminCafeOrderDetailScreen() {
 
       {/* PAYMENT */}
       <View style={styles.card}>
-        <Text variant="small" color={colors.zinc500}>PAYMENT</Text>
+        <View style={styles.rowBetween}>
+          <Text variant="small" color={colors.zinc500}>PAYMENT</Text>
+          {!editingPay ? (
+            <Pressable disabled={busy} onPress={() => void openPaymentEditor()} hitSlop={6}>
+              <Text variant="small" color={colors.emerald400}>Edit</Text>
+            </Pressable>
+          ) : null}
+        </View>
+
         {order.paymentMethod || order.paymentStatus ? (
           <View style={styles.rowBetween}>
             <Text variant="small" color={colors.zinc300}>
@@ -354,6 +449,207 @@ export function AdminCafeOrderDetailScreen() {
         ) : (
           <Text variant="small" color={colors.zinc500}>No payment info</Text>
         )}
+
+        {editingPay && payInfo?.payment ? (() => {
+          // Everything below is previewed with the SAME helpers the
+          // server validates with (lib/cafe-capture.ts, mirrored into
+          // the app and pinned by a parity test), so the figure on the
+          // phone cannot disagree with what gets written.
+          const prev = payInfo.payment;
+          const hadSplit =
+            prev.splitCashAmount !== null ||
+            prev.splitUpiAmount !== null ||
+            prev.splitDiscountAmount !== null;
+          const splitShown = hadSplit || paySplitShown;
+
+          const captured = round2(Number(payAmount) || 0);
+          const ceiling = round2(payInfo.totalAmount - payInfo.settledLater);
+          const overCeiling = captured - ceiling > 0.01;
+
+          const cashN = Number(payCash) || 0;
+          const upiN = Number(payUpi) || 0;
+          const discN = Number(payDiscount) || 0;
+          const sliceSum = round2(cashN + upiN + discN);
+          const unallocated = round2(captured - sliceSum);
+          const balanced = !splitShown || Math.abs(unallocated) < 0.01;
+          const hasMoney =
+            !splitShown || captured <= 0.01 || cashN + upiN > 0;
+
+          // A PENDING / REFUNDED / FAILED row contributes nothing to
+          // what has been captured, exactly as the due panel reads it.
+          const counted = countsAsCaptured(payStatus) ? captured : 0;
+          const pending = pendingAfterCapture(
+            payInfo.totalAmount,
+            counted,
+            payInfo.settledLater,
+          );
+          const derived = statusForCapture(
+            payInfo.totalAmount,
+            captured,
+            payInfo.settledLater,
+          );
+          const canSave =
+            !busy &&
+            payAmount.trim() !== "" &&
+            Number.isFinite(Number(payAmount)) &&
+            captured >= 0 &&
+            !overCeiling &&
+            balanced &&
+            hasMoney;
+
+          return (
+            <View style={{ marginTop: 10, gap: spacing["2"] }}>
+              <Text variant="tiny" color={colors.zinc500}>
+                Collected at the counter — not the order total. The gap is
+                what shows as pending.
+              </Text>
+              <TextInput
+                style={styles.input}
+                keyboardType="numeric"
+                placeholder="Collected ₹"
+                placeholderTextColor={colors.zinc600}
+                value={payAmount}
+                onChangeText={setPayAmount}
+              />
+              {overCeiling ? (
+                <Text variant="tiny" color={colors.destructive}>
+                  Cannot exceed {formatRupees(ceiling)}
+                  {payInfo.settledLater > 0
+                    ? ` — bill ${formatRupees(payInfo.totalAmount)} less ${formatRupees(payInfo.settledLater)} already settled later`
+                    : " — the order total"}
+                  .
+                </Text>
+              ) : null}
+
+              {splitShown ? (
+                <>
+                  <View style={styles.row}>
+                    <TextInput style={styles.input} keyboardType="numeric" placeholder="Cash ₹" placeholderTextColor={colors.zinc600} value={payCash} onChangeText={setPayCash} />
+                    <TextInput style={styles.input} keyboardType="numeric" placeholder="UPI ₹" placeholderTextColor={colors.zinc600} value={payUpi} onChangeText={setPayUpi} />
+                  </View>
+                  <TextInput style={styles.input} keyboardType="numeric" placeholder="Discount ₹ (optional)" placeholderTextColor={colors.zinc600} value={payDiscount} onChangeText={setPayDiscount} />
+                  {!balanced ? (
+                    <View style={{ gap: spacing["2"] }}>
+                      <Text variant="tiny" color={colors.yellow400}>
+                        {unallocated > 0
+                          ? `${formatRupees(unallocated)} of the collected amount is unaccounted for`
+                          : `${formatRupees(Math.abs(unallocated))} more than was collected`}
+                      </Text>
+                      <View style={styles.row}>
+                        <Pressable
+                          onPress={() => setPayCash(String(round2(Math.max(0, cashN + unallocated))))}
+                          style={styles.btn}
+                        >
+                          <Text variant="small" color={colors.yellow400}>
+                            {unallocated > 0 ? "Add to cash" : "Take from cash"}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => setPayUpi(String(round2(Math.max(0, upiN + unallocated))))}
+                          style={styles.btn}
+                        >
+                          <Text variant="small" color={colors.yellow400}>
+                            {unallocated > 0 ? "Add to UPI" : "Take from UPI"}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : !hasMoney ? (
+                    <Text variant="tiny" color={colors.destructive}>
+                      Cash or UPI must carry some of it.
+                    </Text>
+                  ) : null}
+                  {!hadSplit ? (
+                    <Pressable
+                      onPress={() => {
+                        setPayCash("");
+                        setPayUpi("");
+                        setPayDiscount("");
+                        setPaySplitShown(false);
+                      }}
+                      hitSlop={6}
+                    >
+                      <Text variant="tiny" color={colors.zinc500}>Not a split</Text>
+                    </Pressable>
+                  ) : null}
+                </>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    // Seed the whole captured amount onto the method
+                    // already on the payment, so the admin moves money
+                    // out of it rather than retyping the breakdown.
+                    if (prev.method === "CASH" || prev.method === "FREE") {
+                      setPayCash(String(captured));
+                      setPayUpi("");
+                    } else {
+                      setPayUpi(String(captured));
+                      setPayCash("");
+                    }
+                    setPayDiscount("");
+                    setPaySplitShown(true);
+                  }}
+                  style={styles.btn}
+                >
+                  <Text variant="small" color={colors.zinc400}>
+                    Split across cash / UPI / discount
+                  </Text>
+                </Pressable>
+              )}
+
+              {/* Status. REFUNDED / FAILED stay manual — they are claims
+                  about the transaction, not about the arithmetic. */}
+              <View style={styles.row}>
+                {(["PENDING", "PARTIAL", "COMPLETED", "REFUNDED", "FAILED"] as CafePaymentStatus[]).map((st) => (
+                  <Pressable
+                    key={st}
+                    onPress={() => setPayStatus(st)}
+                    style={[styles.btn, payStatus === st && styles.btnActive]}
+                  >
+                    <Text
+                      variant="tiny"
+                      color={payStatus === st ? colors.emerald400 : colors.zinc400}
+                    >
+                      {st}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {payStatus !== derived &&
+              payStatus !== "REFUNDED" &&
+              payStatus !== "FAILED" ? (
+                <Pressable onPress={() => setPayStatus(derived)} hitSlop={6}>
+                  <Text variant="tiny" color="#7dd3fc">
+                    These figures make it {derived} — tap to set that.
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <View style={styles.rowBetween}>
+                <Text variant="small" color={colors.zinc500}>Pending after save</Text>
+                <Text
+                  weight="700"
+                  color={pending > 0.01 ? colors.yellow400 : colors.emerald400}
+                >
+                  {formatRupees(pending)}
+                </Text>
+              </View>
+
+              <View style={styles.row}>
+                <Pressable
+                  disabled={!canSave}
+                  onPress={() => void savePayment()}
+                  style={[styles.btn, !canSave && { opacity: 0.5 }]}
+                >
+                  <Text variant="small" color={colors.emerald400}>Save payment</Text>
+                </Pressable>
+                <Pressable onPress={() => setEditingPay(false)} style={styles.btn}>
+                  <Text variant="small" color={colors.zinc400}>Cancel</Text>
+                </Pressable>
+              </View>
+            </View>
+          );
+        })() : null}
       </View>
 
       {/* ORDER ITEMS */}

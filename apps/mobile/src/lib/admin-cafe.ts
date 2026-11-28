@@ -130,6 +130,51 @@ export interface CafeOrderStats {
   popularItems: { name: string; quantity: number }[];
 }
 
+export type CafePaymentMethod =
+  | "CASH"
+  | "UPI_QR"
+  | "RAZORPAY"
+  | "PHONEPE"
+  | "FREE";
+
+export type CafePaymentStatus =
+  | "PENDING"
+  | "PARTIAL"
+  | "COMPLETED"
+  | "FAILED"
+  | "REFUNDED";
+
+export interface CafePaymentDetail {
+  totalAmount: number;
+  /** Instalments recorded after the counter sale. */
+  settledLater: number;
+  payment: {
+    method: CafePaymentMethod;
+    status: CafePaymentStatus;
+    /** Taken AT THE COUNTER — less than the total on a part-paid order. */
+    amount: number;
+    splitCashAmount: number | null;
+    splitUpiAmount: number | null;
+    splitDiscountAmount: number | null;
+    razorpayPaymentId: string | null;
+    utrNumber: string | null;
+  } | null;
+}
+
+export interface CafePaymentPatch {
+  method?: CafePaymentMethod;
+  status?: CafePaymentStatus;
+  amount?: number;
+  split?: {
+    cashAmount?: number;
+    upiAmount?: number;
+    discountAmount?: number;
+  } | null;
+  razorpayPaymentId?: string | null;
+  utrNumber?: string | null;
+  note?: string;
+}
+
 export const adminCafeApi = {
   items(filters?: {
     category?: CafeItemCategory;
@@ -193,6 +238,33 @@ export const adminCafeApi = {
   /** Soft-delete (mark unavailable) a menu item. */
   removeItem(id: string): Promise<{ ok: true }> {
     return request(`/api/mobile/admin/cafe/items/${id}`, { method: "DELETE" });
+  },
+
+  /**
+   * The order's payment row, for the Edit Payment sheet. Carries the
+   * CAPTURED amount rather than the order total — on a part-paid
+   * order they differ, and the gap is the pending money.
+   */
+  getPayment(orderId: string): Promise<CafePaymentDetail> {
+    return request(`/api/mobile/admin/cafe/orders/${orderId}/payment`, {
+      method: "GET",
+    });
+  },
+
+  /**
+   * Correct the payment. Send only what changed; `split: null` clears
+   * a split back to a single-method collection. The server holds the
+   * rules (lib/cafe-capture.ts) — the sheet previews them so the
+   * admin is not typing blind, but the refusal is authoritative.
+   */
+  updatePayment(
+    orderId: string,
+    patch: CafePaymentPatch,
+  ): Promise<{ ok: true }> {
+    return request(`/api/mobile/admin/cafe/orders/${orderId}/payment`, {
+      method: "POST",
+      body: patch,
+    });
   },
 
   /**
