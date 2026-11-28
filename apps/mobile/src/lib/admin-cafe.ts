@@ -422,6 +422,36 @@ export async function settleCafeOrderDue(input: {
   );
 }
 
+/**
+ * Correct one already-recorded instalment: what it was, how it was
+ * tendered, the day it arrived, the note. The server holds the rules
+ * (the ceiling, "money cannot arrive before the sale", the shared
+ * date parser) and reconciles the order's payment status afterwards.
+ */
+export async function updateCafeSettlement(input: {
+  settlementId: string;
+  cashAmount: number;
+  upiAmount: number;
+  receivedAt?: string;
+  note?: string;
+}): Promise<{ ok: true; dueAmount: number }> {
+  const { settlementId, ...body } = input;
+  return request<{ ok: true; dueAmount: number }>(
+    `/api/mobile/admin/cafe/orders/settlements/${settlementId}`,
+    { method: "POST", body },
+  );
+}
+
+/** Remove an instalment that should never have been recorded. Hard
+ *  delete — the order's balance goes back up by that much. */
+export async function deleteCafeSettlement(
+  settlementId: string,
+): Promise<{ ok: true; dueAmount: number }> {
+  return request<{ ok: true; dueAmount: number }>(
+    `/api/mobile/admin/cafe/orders/settlements/${settlementId}`,
+    { method: "DELETE" },
+  );
+}
 
 /** One edit-history row on a cafe order. */
 export interface CafeOrderEdit {

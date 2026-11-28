@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import {
   pendingAfterCapture,
   resolveCaptureEdit,
+  resolveSettlementEdit,
   statusForCapture,
   type PrevCapture,
 } from "../lib/cafe-capture";
@@ -325,4 +326,77 @@ test("a split of thirds within a paisa is accepted", () => {
     }),
   );
   assert.equal(v.pendingAfter, 0);
+});
+
+// ── settlement instalments ───────────────────────────────────────
+
+function sOk(r: ReturnType<typeof resolveSettlementEdit>) {
+  assert.equal(r.ok, true, r.ok ? "" : `unexpected refusal: ${r.error}`);
+  if (!r.ok) throw new Error("unreachable");
+  return r.value;
+}
+
+function sErr(r: ReturnType<typeof resolveSettlementEdit>) {
+  assert.equal(r.ok, false, "expected a refusal");
+  if (r.ok) throw new Error("unreachable");
+  return r.error;
+}
+
+test("an instalment's cash and UPI ARE its amount", () => {
+  const v = sOk(
+    resolveSettlementEdit({
+      totalAmount: 1073,
+      counterCaptured: 913,
+      otherSettlements: 0,
+      cashAmount: 60,
+      upiAmount: 100,
+    }),
+  );
+  assert.equal(v.amount, 160);
+  assert.equal(v.method, "UPI_QR", "dominant slice wins the label");
+  assert.equal(v.dueAfter, 0);
+});
+
+test("an instalment cannot be corrected above what is unaccounted for", () => {
+  // The back door this guard closes: settleCafeOrderDue refuses an
+  // overpaying instalment, so without the same rule on the edit path
+  // you could record ₹80 and then edit it to ₹800.
+  const e = sErr(
+    resolveSettlementEdit({
+      totalAmount: 1073,
+      counterCaptured: 993,
+      otherSettlements: 0,
+      cashAmount: 800,
+      upiAmount: 0,
+    }),
+  );
+  assert.match(e, /more than the ₹80 still unaccounted for/);
+});
+
+test("the other instalments on the order are part of the ceiling", () => {
+  const e = sErr(
+    resolveSettlementEdit({
+      totalAmount: 1073,
+      counterCaptured: 913,
+      otherSettlements: 100,
+      cashAmount: 100,
+      upiAmount: 0,
+    }),
+  );
+  assert.match(e, /more than the ₹60 still unaccounted for/);
+});
+
+test("a zero instalment is refused, and points at delete", () => {
+  assert.match(
+    sErr(
+      resolveSettlementEdit({
+        totalAmount: 1073,
+        counterCaptured: 913,
+        otherSettlements: 0,
+        cashAmount: 0,
+        upiAmount: 0,
+      }),
+    ),
+    /delete it/,
+  );
 });

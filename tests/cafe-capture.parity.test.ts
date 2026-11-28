@@ -22,6 +22,7 @@ import {
   resolveCaptureEdit as webResolve,
   statusForCapture as webStatus,
   countsAsCaptured as webCounts,
+  resolveSettlementEdit as webSettlement,
   type PrevCapture as WebPrev,
 } from "../lib/cafe-capture";
 import {
@@ -29,6 +30,7 @@ import {
   resolveCaptureEdit as mobResolve,
   statusForCapture as mobStatus,
   countsAsCaptured as mobCounts,
+  resolveSettlementEdit as mobSettlement,
   type PrevCapture as MobPrev,
 } from "../apps/mobile/src/lib/cafe-capture";
 
@@ -133,4 +135,32 @@ test("both copies agree on which statuses count as captured", () => {
   ]) {
     assert.equal(mobCounts(s), webCounts(s), `counts-as-captured diverged for ${s}`);
   }
+});
+
+test("both copies resolve every settlement edit identically", () => {
+  let checked = 0;
+  for (const totalAmount of [0, 100, 1073, 1073.3]) {
+    for (const counterCaptured of [0, 80, 993, 1073]) {
+      for (const otherSettlements of [0, 40, 80, 1073]) {
+        for (const cashAmount of [-5, 0, 0.01, 40, 80, 993, 2000]) {
+          for (const upiAmount of [0, 40, 80.05]) {
+            const input = {
+              totalAmount,
+              counterCaptured,
+              otherSettlements,
+              cashAmount,
+              upiAmount,
+            };
+            assert.deepEqual(
+              mobSettlement({ ...input }),
+              webSettlement({ ...input }),
+              `diverged for ${JSON.stringify(input)}`,
+            );
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 500, `expected a real sweep, ran ${checked}`);
 });
