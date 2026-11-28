@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { z } from "zod";
 import { getMobileUser, getMobilePlatform } from "@/lib/mobile-auth";
 import { db } from "@/lib/db";
+import { customerVisibleCafeItem } from "@/lib/cafe-visibility";
 import { PaymentMethod } from "@prisma/client";
 import {
   createCafePaymentIntent,
@@ -86,10 +87,12 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Hydrate items + validate availability.
+  // Hydrate items + validate they're orderable by a customer (the
+  // shared storefront rule — a counter-only item is refused here even
+  // with a known id; staff sell it from the admin create-order screen).
   const cafeItemIds = data.items.map((i) => i.cafeItemId);
   const cafeItems = await db.cafeItem.findMany({
-    where: { id: { in: cafeItemIds }, isAvailable: true },
+    where: { id: { in: cafeItemIds }, ...customerVisibleCafeItem() },
   });
   if (cafeItems.length !== cafeItemIds.length) {
     return NextResponse.json(

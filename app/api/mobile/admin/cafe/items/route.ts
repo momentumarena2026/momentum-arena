@@ -67,6 +67,7 @@ export async function POST(request: NextRequest) {
     costPrice,
     quantity,
     isVeg,
+    isCustomerVisible,
     tags,
   } = body as Record<string, unknown>;
 
@@ -96,6 +97,11 @@ export async function POST(request: NextRequest) {
     quantity:
       quantity === null || quantity === undefined ? null : Math.trunc(Number(quantity)),
     isVeg: !!isVeg,
+    // Storefront listing. Absent = listed, matching the column
+    // default and the web form — an older app build that doesn't
+    // send the field must not create hidden items.
+    isCustomerVisible:
+      isCustomerVisible === undefined ? true : !!isCustomerVisible,
     tags: Array.isArray(tags) ? tags.map((t) => String(t)) : [],
   });
 

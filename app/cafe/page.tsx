@@ -1,4 +1,5 @@
 import { db } from "@/lib/db";
+import { customerVisibleCafeItem } from "@/lib/cafe-visibility";
 import { getCafeSettings } from "@/actions/cafe-settings";
 import { CafeMenuPage } from "@/components/cafe/cafe-menu-page";
 import { CafeClosedPage } from "@/components/cafe/cafe-closed-page";
@@ -39,13 +40,16 @@ export default async function CafePage() {
   }
 
   // Open → fetch the menu and hand it to the existing customer
-  // CafeMenuPage component. Only `isAvailable: true` items are
-  // surfaced (matches the customer-facing rule). Out-of-stock items
-  // (quantity===0) still appear so customers see the full menu, but
-  // CafeMenuPage marks them "Out of stock" and disables Add — with
-  // the order-create path stock-checking at order time as a backstop.
+  // CafeMenuPage component. `customerVisibleCafeItem()` is the shared
+  // storefront rule: available AND not marked counter-only (an item
+  // with isCustomerVisible=false is still sellable by staff from the
+  // admin create-order screen, it just isn't listed here). Out-of-
+  // stock items (quantity===0) still appear so customers see the full
+  // menu, but CafeMenuPage marks them "Out of stock" and disables Add
+  // — with the order-create path stock-checking at order time as a
+  // backstop.
   const items = await db.cafeItem.findMany({
-    where: { isAvailable: true },
+    where: customerVisibleCafeItem(),
     orderBy: [{ category: "asc" }, { sortOrder: "asc" }],
   });
 

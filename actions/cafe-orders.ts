@@ -3,6 +3,7 @@
 import { after } from "next/server";
 
 import { db } from "@/lib/db";
+import { customerVisibleCafeItem } from "@/lib/cafe-visibility";
 import { auth } from "@/lib/auth";
 import { PaymentMethod } from "@prisma/client";
 import { normalizeIndianPhone } from "@/lib/phone";
@@ -81,10 +82,14 @@ export async function createCafeOrder(data: {
       };
     }
 
-    // Validate items exist and are available
+    // Validate items exist and are orderable BY A CUSTOMER — the
+    // shared storefront rule, not just `isAvailable`. A counter-only
+    // item can't be ordered through this path even if its id is known
+    // (stale cart, hand-crafted request); staff sell it from the admin
+    // create-order screen instead.
     const cafeItemIds = data.items.map((i) => i.cafeItemId);
     const cafeItems = await db.cafeItem.findMany({
-      where: { id: { in: cafeItemIds }, isAvailable: true },
+      where: { id: { in: cafeItemIds }, ...customerVisibleCafeItem() },
     });
 
     if (cafeItems.length !== cafeItemIds.length) {

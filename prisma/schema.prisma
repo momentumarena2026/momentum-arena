@@ -1339,6 +1339,31 @@ model CafeItem {
   image       String?
   isVeg       Boolean          @default(true)
   isAvailable Boolean          @default(true)
+  // Storefront listing, deliberately SEPARATE from `isAvailable`.
+  //
+  //   isAvailable       = "we sell this at all" (false is also how
+  //                       delete works — a soft-delete that keeps
+  //                       historical order lines intact). False
+  //                       removes the item from every path, admin
+  //                       order entry included.
+  //   isCustomerVisible = "customers may SEE this." False means
+  //                       counter-only: floor staff can still put it
+  //                       on a walk-in order from /admin/cafe-orders
+  //                       /create and the mobile admin create-order
+  //                       screen, but it is absent from /cafe, the
+  //                       app's Cafe tab and the printable menu, and
+  //                       every customer order path refuses it.
+  //
+  // The two are independent on purpose: a staff-only item (cigarettes
+  // kept behind the counter, a trial dish, an item priced for a
+  // specific group) is NOT unavailable, so overloading `isAvailable`
+  // for it would also pull it out of admin ordering. The customer
+  // rule lives in one place — `lib/cafe-visibility.ts` — so a new
+  // query can't quietly forget half of it.
+  //
+  // Default true so every existing row keeps behaving exactly as it
+  // did before the column existed.
+  isCustomerVisible Boolean      @default(true)
   sortOrder   Int              @default(0)
   tags        String[] // "Bestseller", "New", "Spicy", etc.
 

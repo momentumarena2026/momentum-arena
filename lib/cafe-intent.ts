@@ -1,6 +1,7 @@
 import { after } from "next/server";
 
 import { db } from "./db";
+import { isCafeItemCustomerVisible } from "./cafe-visibility";
 import { normalizeIndianPhone } from "./phone";
 import type { CafeOrderStatus, PaymentMethod, Prisma } from "@prisma/client";
 
@@ -283,6 +284,10 @@ export async function materializeOrderFromIntent(
       id: true,
       name: true,
       isAvailable: true,
+      // Part of the storefront rule — this is a customer checkout, so
+      // a counter-only item must be refused here too. Selected rather
+      // than filtered in the WHERE so the error can name the item.
+      isCustomerVisible: true,
       quantity: true,
       price: true,
     },
@@ -294,7 +299,7 @@ export async function materializeOrderFromIntent(
   const itemMap = new Map(cafeItems.map((i) => [i.id, i]));
 
   for (const item of cafeItems) {
-    if (!item.isAvailable) {
+    if (!isCafeItemCustomerVisible(item)) {
       return {
         ok: false,
         error: `${item.name} is no longer available`,

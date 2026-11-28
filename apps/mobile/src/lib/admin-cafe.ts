@@ -38,6 +38,12 @@ export interface CafeItem {
   image: string | null;
   isVeg: boolean;
   isAvailable: boolean;
+  /** Storefront listing, independent of isAvailable. False = counter
+   *  only: staff can still sell it from the admin create-order
+   *  screen, customers never see it on the website, in the app or on
+   *  the printable menu. Optional on the wire so a build talking to
+   *  an older server still parses; treat missing as true (listed). */
+  isCustomerVisible?: boolean;
   tags: string[];
   sortOrder: number;
   createdAt: string;
@@ -58,6 +64,9 @@ export interface CafeItemInput {
   costPrice?: number | null;
   quantity?: number | null;
   isVeg: boolean;
+  /** Storefront listing — omit to leave it as it is (or, on create,
+   *  to take the listed default). */
+  isCustomerVisible?: boolean;
   tags?: string[];
 }
 
@@ -145,6 +154,22 @@ export const adminCafeApi = {
     id: string,
   ): Promise<{ ok: true; isAvailable: boolean }> {
     return request(`/api/mobile/admin/cafe/items/${id}/availability`, {
+      method: "POST",
+    });
+  },
+
+  /**
+   * Flip the storefront listing (`isCustomerVisible`).
+   *
+   * NOT the same as `toggleAvailability`: turning this off leaves the
+   * item sellable at the counter and only removes it from the
+   * customer surfaces. The server inverts the stored value and
+   * returns the new one.
+   */
+  toggleCustomerVisible(
+    id: string,
+  ): Promise<{ ok: true; isCustomerVisible: boolean }> {
+    return request(`/api/mobile/admin/cafe/items/${id}/storefront`, {
       method: "POST",
     });
   },

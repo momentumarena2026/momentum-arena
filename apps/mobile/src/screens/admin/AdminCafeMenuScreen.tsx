@@ -18,6 +18,8 @@ import {
   Pencil,
   Plus,
   Search,
+  Smartphone,
+  Store,
   Trash2,
   UtensilsCrossed,
   X,
@@ -147,6 +149,40 @@ export function AdminCafeMenuScreen() {
     onSettled: () => void qc.invalidateQueries({ queryKey: itemsKey }),
   });
 
+  // ─── Per-item storefront listing toggle ─────────────────────
+  // Separate from `toggle` above on purpose: this one only decides
+  // whether CUSTOMERS see the item. Off leaves it fully sellable
+  // from the admin create-order screen.
+  const toggleVisible = useMutation({
+    mutationFn: (id: string) => adminCafeApi.toggleCustomerVisible(id),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: itemsKey });
+      const prev = qc.getQueryData<{
+        items: CafeItem[];
+        grouped: Record<string, CafeItem[]>;
+      }>(itemsKey);
+      if (prev) {
+        qc.setQueryData(itemsKey, {
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === id
+              ? { ...it, isCustomerVisible: !(it.isCustomerVisible ?? true) }
+              : it,
+          ),
+        });
+      }
+      return { prev };
+    },
+    onError: (err, _id, ctx) => {
+      if (ctx?.prev) qc.setQueryData(itemsKey, ctx.prev);
+      Alert.alert(
+        "Couldn't toggle",
+        err instanceof AdminApiError ? err.message : "Try again.",
+      );
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: itemsKey }),
+  });
+
   const remove = useMutation({
     mutationFn: (id: string) => adminCafeApi.removeItem(id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: itemsKey }),
@@ -169,6 +205,7 @@ export function AdminCafeMenuScreen() {
   const [stock, setStock] = useState("");
   const [tags, setTags] = useState("");
   const [isVeg, setIsVeg] = useState(true);
+  const [isCustomerVisible, setIsCustomerVisible] = useState(true);
   const [formErr, setFormErr] = useState<string | null>(null);
 
   function openCreate() {
@@ -182,6 +219,9 @@ export function AdminCafeMenuScreen() {
     setStock("");
     setTags("");
     setIsVeg(true);
+    // New items are listed to customers by default — hiding one is
+    // the deliberate choice, not the accident.
+    setIsCustomerVisible(true);
     setFormErr(null);
     setFormOpen(true);
   }
@@ -197,6 +237,8 @@ export function AdminCafeMenuScreen() {
     setStock(it.quantity != null ? String(it.quantity) : "");
     setTags(it.tags.join(", "));
     setIsVeg(it.isVeg);
+    // Older servers omit the field; missing reads as listed.
+    setIsCustomerVisible(it.isCustomerVisible ?? true);
     setFormErr(null);
     setFormOpen(true);
   }
@@ -256,6 +298,7 @@ export function AdminCafeMenuScreen() {
         costPrice: costVal,
         quantity: quantityVal,
         isVeg,
+        isCustomerVisible,
         tags: tagList,
       };
 
@@ -426,6 +469,10 @@ export function AdminCafeMenuScreen() {
                 item={it}
                 onToggle={() => toggle.mutate(it.id)}
                 isToggling={toggle.isPending && toggle.variables === it.id}
+                onToggleVisible={() => toggleVisible.mutate(it.id)}
+                isTogglingVisible={
+                  toggleVisible.isPending && toggleVisible.variables === it.id
+                }
                 onEdit={() => openEdit(it)}
                 onDelete={() => confirmDelete(it)}
               />
@@ -601,6 +648,33 @@ export function AdminCafeMenuScreen() {
                 />
               </View>
 
+              {/* Storefront listing. The hint carries the whole point
+                  of the switch — off does NOT stop the item selling,
+                  it only stops customers seeing it. */}
+              <View style={styles.vegRow}>
+                <View style={{ flex: 1 }}>
+                  <Text variant="body" color={colors.foreground} weight="500">
+                    Show on website &amp; app
+                  </Text>
+                  <Text variant="tiny" color={colors.zinc500}>
+                    {isCustomerVisible
+                      ? "Customers can see and order this item."
+                      : "Counter only — hidden from customers, but staff can still add it to a walk-in order."}
+                  </Text>
+                </View>
+                <Switch
+                  value={isCustomerVisible}
+                  onValueChange={setIsCustomerVisible}
+                  trackColor={{
+                    true: colors.emerald500_30,
+                    false: colors.zinc700,
+                  }}
+                  thumbColor={
+                    isCustomerVisible ? colors.emerald400 : colors.zinc400
+                  }
+                />
+              </View>
+
               {formErr ? (
                 <Text
                   variant="small"
@@ -643,16 +717,22 @@ function ItemRow({
   item,
   onToggle,
   isToggling,
+  onToggleVisible,
+  isTogglingVisible,
   onEdit,
   onDelete,
 }: {
   item: CafeItem;
   onToggle: () => void;
   isToggling: boolean;
+  onToggleVisible: () => void;
+  isTogglingVisible: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
   const dim = !item.isAvailable;
+  // Missing (older server) reads as listed, never as hidden.
+  const listed = item.isCustomerVisible ?? true;
   return (
     <View
       style={[
@@ -674,6 +754,9 @@ function ItemRow({
           ) : (
             <Badge label="Prep" tone="warning" />
           )}
+          {/* Only the exception is badged — a marker on every listed
+              item would be noise. */}
+          {listed ? null : <Badge label="Counter only" tone="warning" />}
         </View>
         {item.description ? (
           <Text variant="tiny" color={colors.zinc500} numberOfLines={2}>
@@ -736,6 +819,32 @@ function ItemRow({
             weight="600"
           >
             {item.isAvailable ? "Live" : "Hidden"}
+          </Text>
+        </Pressable>
+        {/* Storefront listing — the second, narrower switch. "On
+            menu" = customers see it; "Counter" = staff-only. */}
+        <Pressable
+          onPress={onToggleVisible}
+          disabled={isTogglingVisible}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.toggleBtn,
+            listed ? styles.toggleOn : styles.toggleOff,
+            isTogglingVisible && { opacity: 0.5 },
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          {listed ? (
+            <Smartphone size={14} color={colors.emerald400} />
+          ) : (
+            <Store size={14} color={colors.zinc400} />
+          )}
+          <Text
+            variant="tiny"
+            color={listed ? colors.emerald400 : colors.zinc400}
+            weight="600"
+          >
+            {listed ? "On menu" : "Counter"}
           </Text>
         </Pressable>
         <Pressable onPress={onDelete} hitSlop={8} style={styles.iconBtn}>

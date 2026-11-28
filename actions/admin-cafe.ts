@@ -72,6 +72,11 @@ export async function createCafeItem(data: {
   quantity?: number | null;
   image?: string;
   isVeg: boolean;
+  // Storefront listing. Omit (or pass true) for a normal item.
+  // False creates it counter-only: staff can sell it from the admin
+  // create-order screens, customers never see it on /cafe, in the
+  // app or on the printable menu. See lib/cafe-visibility.ts.
+  isCustomerVisible?: boolean;
   tags?: string[];
 }) {
   await requireCafeMenuAdmin();
@@ -121,6 +126,7 @@ export async function createCafeItem(data: {
         quantity: data.quantity ?? null,
         image: data.image?.trim() || null,
         isVeg: data.isVeg,
+        isCustomerVisible: data.isCustomerVisible ?? true,
         tags: data.tags || [],
         sortOrder: (maxSort?.sortOrder ?? 0) + 1,
       },
@@ -150,6 +156,10 @@ export async function updateCafeItem(
     quantity: number | null;
     image: string | null;
     isVeg: boolean;
+    // Storefront listing — see lib/cafe-visibility.ts. Omit to leave
+    // it alone; false hides the item from customers while keeping it
+    // sellable at the counter.
+    isCustomerVisible: boolean;
     tags: string[];
   }>,
 ) {
@@ -188,6 +198,8 @@ export async function updateCafeItem(
     }
     if (data.image !== undefined) updateData.image = data.image?.trim() || null;
     if (data.isVeg !== undefined) updateData.isVeg = data.isVeg;
+    if (data.isCustomerVisible !== undefined)
+      updateData.isCustomerVisible = data.isCustomerVisible;
     if (data.tags !== undefined) updateData.tags = data.tags;
 
     await db.cafeItem.update({ where: { id }, data: updateData });
@@ -228,6 +240,43 @@ export async function toggleCafeItemAvailability(id: string) {
   } catch (error) {
     console.error("Failed to toggle cafe item:", error);
     return { success: false, error: "Failed to toggle availability" };
+  }
+}
+
+/**
+ * Flips the storefront listing (`isCustomerVisible`) — the toggle
+ * next to the availability one on the admin menu card.
+ *
+ * OFF does NOT stop the item being sold: admin walk-in order entry
+ * still lists it and the kitchen/counter flow is unchanged. It only
+ * removes the item from the customer surfaces (/cafe, the app's Cafe
+ * tab, the printable menu) and makes the customer order paths refuse
+ * it. To stop selling an item entirely, use the availability toggle
+ * (or Mark Unavailable, which is the same flag).
+ *
+ * Reads the current value server-side and inverts it rather than
+ * taking a desired value from the client, so two admins toggling at
+ * once can't write a stale state.
+ */
+export async function toggleCafeItemCustomerVisibility(id: string) {
+  await requireCafeMenuAdmin();
+
+  try {
+    const item = await db.cafeItem.findUnique({
+      where: { id },
+      select: { isCustomerVisible: true },
+    });
+    if (!item) return { success: false, error: "Item not found" };
+
+    const next = !item.isCustomerVisible;
+    await db.cafeItem.update({
+      where: { id },
+      data: { isCustomerVisible: next },
+    });
+    return { success: true, isCustomerVisible: next };
+  } catch (error) {
+    console.error("Failed to toggle cafe item visibility:", error);
+    return { success: false, error: "Failed to toggle customer visibility" };
   }
 }
 
