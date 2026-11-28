@@ -108,7 +108,12 @@ export function CafeOrderActions({
   availableItems,
   editHistory,
   payment,
+  collectedLater = 0,
 }: {
+  /** Sum of CafeOrderSettlement rows — money that arrived after the
+   *  counter sale. Kept separate from CafePayment.amount because the
+   *  two are dated differently and only their sum is "paid". */
+  collectedLater?: number;
   order: {
     id: string;
     status: CafeOrderStatus;
@@ -403,10 +408,17 @@ export function CafeOrderActions({
                   </span>
                 </div>
               </div>
-              {payment.status === "COMPLETED" ? (
+              {/* PARTIAL as well as COMPLETED: a half-paid order's
+                  counter money is just as real, and leaving it out
+                  was why a part-paid collection could not be
+                  corrected at all. The slices add up to what was
+                  CAPTURED, not to the order total — on a part-paid
+                  order those are different numbers. */}
+              {payment.status === "COMPLETED" ||
+              payment.status === "PARTIAL" ? (
                 <EditCafeSplitButton
                   orderId={order.id}
-                  totalAmount={order.totalAmount}
+                  capturedAmount={payment.amount}
                   initialCash={cashSlice}
                   initialUpi={upiSlice}
                   initialDiscount={discountSlice}
@@ -435,10 +447,14 @@ export function CafeOrderActions({
               | "REFUNDED"
               | "FAILED",
             amount: payment.amount,
+            splitCashAmount: payment.splitCashAmount,
+            splitUpiAmount: payment.splitUpiAmount,
+            splitDiscountAmount: payment.splitDiscountAmount,
             razorpayPaymentId: payment.razorpayPaymentId,
             utrNumber: payment.utrNumber,
           }}
           totalAmount={order.totalAmount}
+          collectedLater={collectedLater}
           isOpen={editPaymentOpen}
           onClose={() => setEditPaymentOpen(false)}
           onSuccess={() => {

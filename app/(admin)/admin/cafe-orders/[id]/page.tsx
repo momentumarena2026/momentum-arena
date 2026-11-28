@@ -23,6 +23,11 @@ export default async function CafeOrderDetailPage({
       },
       user: { select: { id: true, name: true, email: true, phone: true } },
       payment: true,
+      // Instalments taken after the counter sale. They cap how far the
+      // counter figure can be corrected upward (counter + later can
+      // never exceed the bill) and they feed the "pending after save"
+      // preview in the payment editor.
+      settlements: { select: { amount: true } },
       createdByAdmin: { select: { username: true } },
       editHistory: { orderBy: { createdAt: "desc" } },
     },
@@ -188,6 +193,7 @@ export default async function CafeOrderDetailPage({
           })),
         }}
         availableItems={availableItems}
+        collectedLater={order.settlements.reduce((sum, s) => sum + s.amount, 0)}
         editHistory={order.editHistory.map((h) => ({
           id: h.id,
           editType: h.editType,
