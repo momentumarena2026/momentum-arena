@@ -16,6 +16,11 @@ import {
   type CafeOrderHistoryRow,
 } from "../../lib/admin-cafe";
 import type { AdminCafeStackParamList } from "../../navigation/types";
+import {
+  getRecentDatesIST,
+  istDateKeyOf,
+  shortDayLabelIST,
+} from "../../lib/ist-date";
 
 /**
  * One cafe order, in full.
@@ -58,6 +63,7 @@ export function AdminCafeOrderDetailScreen() {
   const [menu, setMenu] = useState<{ id: string; name: string; price: number }[]>([]);
   const [editing, setEditing] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
+  const [editingDate, setEditingDate] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [collecting, setCollecting] = useState(false);
   const [cash, setCash] = useState("");
@@ -105,6 +111,38 @@ export function AdminCafeOrderDetailScreen() {
   }, [order.id]);
 
   const next = STATUS_FLOW[order.status] ?? null;
+
+  /**
+   * Move the order to another day. Chips rather than a date picker:
+   * a picker needs a native module, a native module needs a store
+   * build, and this has to ship over the air (gotcha 33).
+   */
+  async function saveDate(dateKey: string) {
+    setError(null);
+    setBusy(true);
+    try {
+      await adminCafeApi.setOrderDate(order.id, dateKey);
+      // Keep the local row in step without a refetch — the list that
+      // handed us this order is the only other holder of it. Mirror
+      // what the server stamps: a back-date gets IST midday, but
+      // "today" keeps the real clock, so an ordinary sale moved back
+      // and forth does not end up reading 12:00.
+      const todayKey = getRecentDatesIST(1)[0];
+      setOrder((o) => ({
+        ...o,
+        createdAt:
+          dateKey === todayKey
+            ? new Date().toISOString()
+            : new Date(`${dateKey}T12:00:00+05:30`).toISOString(),
+      }));
+      setEditingDate(false);
+      await loadHistory();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not change the date");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function saveNote() {
     setBusy(true);
@@ -196,12 +234,47 @@ export function AdminCafeOrderDetailScreen() {
             {order.status}
           </Text>
         </View>
-        <Text variant="small" color={colors.zinc500}>
-          {new Date(order.createdAt).toLocaleString("en-IN", {
-            day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
-            timeZone: "Asia/Kolkata",
-          })}
-        </Text>
+        <Pressable onPress={() => setEditingDate((v) => !v)} hitSlop={6}>
+          <Text variant="small" color={colors.zinc500}>
+            {new Date(order.createdAt).toLocaleString("en-IN", {
+              day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
+              timeZone: "Asia/Kolkata",
+            })}
+            <Text variant="small" color={colors.zinc600}>
+              {"  ·  tap to change the day"}
+            </Text>
+          </Text>
+        </Pressable>
+        {editingDate ? (
+          <View style={{ marginTop: 8, gap: spacing["2"] }}>
+            <Text variant="tiny" color={colors.zinc500}>
+              The day this sale is reported on. The payment date moves with
+              it; a balance collected later keeps the day it arrived.
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={styles.row}>
+                {getRecentDatesIST(14).map((d) => {
+                  const active = d === istDateKeyOf(order.createdAt);
+                  return (
+                    <Pressable
+                      key={d}
+                      disabled={busy}
+                      onPress={() => void saveDate(d)}
+                      style={[styles.btn, active && styles.btnActive]}
+                    >
+                      <Text
+                        variant="small"
+                        color={active ? colors.emerald400 : colors.zinc400}
+                      >
+                        {shortDayLabelIST(d)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          </View>
+        ) : null}
         {/* Note — editable. Shown even when empty, because adding one
             after the fact is at least as common as fixing one. */}
         {editingNote ? (
@@ -510,5 +583,11 @@ const styles = StyleSheet.create({
     borderColor: colors.borderStrong,
     paddingHorizontal: 12,
     paddingVertical: 8,
+  },
+  // The day the order currently carries, so the chip row says which
+  // one is selected rather than making the admin read the line above.
+  btnActive: {
+    borderColor: colors.emerald400,
+    backgroundColor: "rgba(52,211,153,0.12)",
   },
 });

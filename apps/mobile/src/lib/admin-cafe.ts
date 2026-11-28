@@ -195,6 +195,21 @@ export const adminCafeApi = {
     return request(`/api/mobile/admin/cafe/items/${id}`, { method: "DELETE" });
   },
 
+  /**
+   * Move an order to a different calendar day — the day its money is
+   * reported on. The payment's own date moves with it server-side;
+   * any balance settled later keeps the day it arrived.
+   */
+  setOrderDate(
+    orderId: string,
+    dateKey: string,
+  ): Promise<{ ok: true; dateKey: string }> {
+    return request(`/api/mobile/admin/cafe/orders/${orderId}/date`, {
+      method: "POST",
+      body: { dateKey },
+    });
+  },
+
   /** Read the master CafeSettings.isOpen flag. */
   getOpen(): Promise<{ isOpen: boolean }> {
     return request("/api/mobile/admin/cafe/open", { method: "GET" });

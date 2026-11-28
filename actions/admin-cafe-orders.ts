@@ -820,6 +820,114 @@ export async function updateCafeOrderNote(
   return { success: true, note: next };
 }
 
+/**
+ * Move an order to a different calendar day.
+ *
+ * Cafe revenue is cash-basis, so the day an order carries is the day
+ * its money is reported on — a sale typed in on Monday for Saturday
+ * belongs to Saturday. Creation already takes a date (the POS date
+ * picker); this is the correction for one entered wrong.
+ *
+ * TWO columns move together, because two different readers disagree
+ * about which one is the sale date:
+ *   - `CafeOrder.createdAt`    — what the takings and the analytics
+ *                                bucket on.
+ *   - `CafePayment.confirmedAt`— what the invoice prints
+ *                                (`app/api/cafe-invoice` reads it
+ *                                first) and what the cash-vs-online
+ *                                collections tally buckets on.
+ * Moving only one files the sale on two different days depending on
+ * which screen you open. They are stamped together at creation for
+ * the same reason.
+ *
+ * Settlement rows are deliberately NOT moved. An instalment carries
+ * the day it actually arrived; that is the whole point of the ledger,
+ * and re-dating the sale does not change when the balance was handed
+ * over. The one thing that cannot stand is a balance arriving BEFORE
+ * the sale, so that is refused rather than silently stored.
+ */
+export async function updateCafeOrderDate(
+  orderId: string,
+  dateKey: string,
+): Promise<
+  { success: true; dateKey: string } | { success: false; error: string }
+> {
+  const admin = await requireCafeAdminWithDetails();
+
+  const todayKey = istDateKey(new Date());
+  const resolved = resolveOrderDate(dateKey, todayKey);
+  if (!resolved.ok) return { success: false, error: resolved.error };
+
+  const order = await db.cafeOrder.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      createdAt: true,
+      status: true,
+      payment: { select: { id: true, confirmedAt: true } },
+      settlements: {
+        select: { receivedAt: true },
+        orderBy: { receivedAt: "asc" },
+        take: 1,
+      },
+    },
+  });
+  if (!order) return { success: false, error: "Order not found" };
+
+  const prevKey = istDateKey(order.createdAt);
+  if (prevKey === resolved.dateKey) {
+    // No change — don't write a history row for an edit that didn't
+    // happen. Note this compares IST DAYS, not instants: re-saving
+    // today's date must not count as a move just because the clock
+    // advanced a few minutes.
+    return { success: true, dateKey: resolved.dateKey };
+  }
+
+  const earliestSettlement = order.settlements[0]?.receivedAt;
+  if (earliestSettlement) {
+    const settledKey = istDateKey(earliestSettlement);
+    if (resolved.dateKey > settledKey) {
+      return {
+        success: false,
+        error: `A balance on this order was collected on ${settledKey} — the sale cannot be dated after the money that settled it`,
+      };
+    }
+  }
+
+  await db.$transaction(async (tx) => {
+    await tx.cafeOrder.update({
+      where: { id: orderId },
+      data: { createdAt: resolved.at },
+    });
+    // Only a payment that actually has a date gets one. A PENDING row
+    // has no confirmedAt because nothing was taken; stamping one here
+    // would invent a receipt for money the venue never held.
+    if (order.payment?.confirmedAt) {
+      await tx.cafePayment.update({
+        where: { id: order.payment.id },
+        data: { confirmedAt: resolved.at },
+      });
+    }
+    await tx.cafeOrderEditHistory.create({
+      data: {
+        orderId,
+        adminId: admin.id,
+        adminUsername: admin.username,
+        editType: "ORDER_DATE_CHANGED",
+        note: `Order date changed from ${prevKey} to ${resolved.dateKey}${
+          order.payment?.confirmedAt ? " (payment date moved with it)" : ""
+        }`,
+      },
+    });
+  });
+
+  // No revalidatePath here: every other action in this module leaves
+  // refreshing to the caller (router.refresh on web, a query
+  // invalidation in the app), and one action quietly doing it
+  // differently is how a cache bug gets hard to find.
+  return { success: true, dateKey: resolved.dateKey };
+}
+
 export async function cancelCafeOrder(
   orderId: string,
   reason: string,

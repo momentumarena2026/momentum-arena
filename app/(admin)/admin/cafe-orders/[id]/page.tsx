@@ -6,6 +6,8 @@ import { CafeOrderActions } from "./cafe-order-actions";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 import { EditCafeNote } from "@/components/admin/cafe/edit-cafe-note";
+import { EditCafeOrderDate } from "@/components/admin/cafe/edit-cafe-order-date";
+import { istDateKey } from "@/lib/ist";
 
 export default async function CafeOrderDetailPage({
   params,
@@ -73,6 +75,17 @@ export default async function CafeOrderDetailPage({
             {order.createdByAdmin &&
               ` by ${order.createdByAdmin.username}`}
           </p>
+          {/* The order's day decides which day's takings it lands in,
+              so it has to be correctable — the POS can only get it
+              right at the moment of sale. istDateKey here, not
+              toISOString: between midnight and 05:30 IST the UTC day
+              is still yesterday and the picker would open on the
+              wrong date. */}
+          <EditCafeOrderDate
+            orderId={order.id}
+            dateKey={istDateKey(order.createdAt)}
+            hasPaymentDate={Boolean(order.payment?.confirmedAt)}
+          />
         </div>
         <span
           className={`ml-auto rounded-full border px-3 py-1 text-sm font-medium ${
