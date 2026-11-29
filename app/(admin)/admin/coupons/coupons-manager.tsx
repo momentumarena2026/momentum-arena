@@ -1267,6 +1267,35 @@ export function CouponsManager({
                             className="w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-xs text-white placeholder-zinc-500"
                           />
                         )}
+                        {cond.conditionType === "MIN_CONSECUTIVE_SLOTS" && (
+                          <input
+                            type="number"
+                            min="2"
+                            max="12"
+                            value={(() => {
+                              try {
+                                return (
+                                  JSON.parse(cond.conditionValue)
+                                    .minConsecutive ?? ""
+                                );
+                              } catch {
+                                return "";
+                              }
+                            })()}
+                            onChange={(e) =>
+                              updateCondition(
+                                i,
+                                "conditionValue",
+                                JSON.stringify({
+                                  minConsecutive:
+                                    parseInt(e.target.value) || 2,
+                                }),
+                              )
+                            }
+                            placeholder="Hours in a row, e.g. 2"
+                            className="w-full rounded-md border border-zinc-700 bg-zinc-800 p-2 text-xs text-white placeholder-zinc-500"
+                          />
+                        )}
                         {cond.conditionType === "TIME_WINDOW" && (
                           <div className="flex gap-2">
                             <input

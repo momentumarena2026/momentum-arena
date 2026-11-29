@@ -38,6 +38,7 @@ const conditionSchema = z.object({
     "REFERRAL",
     "FIRST_APP_BOOKING",
     "BOOKING_DATE",
+    "MIN_CONSECUTIVE_SLOTS",
   ]),
   conditionValue: z.string(), // JSON string
 });

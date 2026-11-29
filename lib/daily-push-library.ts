@@ -220,6 +220,24 @@ export const DEFAULT_DAILY_PUSH_LINES: DailyPushLineSeed[] = [
   { title: "offer kal khatam", body: "₹1500 ka rate kal raat tak. cricket aur football.", tags: ["diwali-d10"] },
   { title: "aaj last din", body: "diwali bumper aaj raat tak. turf ₹1500 per hour.", tags: ["diwali-d11"] },
 
+  // ── December Night Slam. Dated windows, one tag per send. ─────────
+  //
+  // Every figure here is quoted out loud, so it must match
+  // lib/december-2026.ts: ₹1800 an hour, night slots, minimum two
+  // hours BACK-TO-BACK. The "do ghante saath mein" phrasing carries
+  // the consecutive rule — "do ghante" alone would read as two hours
+  // anywhere in the evening, which the coupon refuses.
+  //
+  // Cricket and football only: that is what the offer covers, and the
+  // rate does not touch the half courts or the leather pitches
+  // because they are already cheaper than the target.
+  { title: "december ka naya rate", body: "raat ke slots ₹1800 per hour. do ghante saath mein book karo.", tags: ["night-slam-d1"] },
+  { title: "weekend ka plan bana lo", body: "raat ka turf ₹1800 per hour, do ghante se. cricket ya football.", tags: ["night-slam-d2"] },
+  { title: "floodlights on hain, rate down hai", body: "₹1800 per hour raat ke slots pe. minimum do ghante saath.", tags: ["night-slam-d3"] },
+  { title: "thand mein khelne ka apna maza", body: "raat ke do ghante ₹1800 per hour. team ko bata do.", tags: ["night-slam-d4"] },
+  { title: "christmas ki raat khaali hai?", body: "turf nahi hai. ₹1800 per hour, do ghante saath mein.", tags: ["night-slam-d5"] },
+  { title: "do raat aur", body: "₹1800 wala night rate 31 december tak. do ghante book karo.", tags: ["night-slam-d6"] },
+
   // ── Cricket calendar. Also dated windows. ──────────────────────────
   { title: "match 7:30 pe hai", body: "turf 6 baje. dono ho jayenge.", tags: ["ipl"] },
   { title: "IPL dekh ke khujli hui?", body: "wahi shot yahan try karo.", tags: ["ipl"] },

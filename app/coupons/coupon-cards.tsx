@@ -102,6 +102,14 @@ function CouponCard({ coupon }: { coupon: PublicCoupon }) {
           case "FIRST_PURCHASE":
             terms.push("First purchase only");
             break;
+          // The shape of the booking, not its size — "2 hours" would
+          // read as satisfied by two hours with a gap between them,
+          // which this condition deliberately refuses.
+          case "MIN_CONSECUTIVE_SLOTS":
+            if (val.minConsecutive) {
+              terms.push(`${val.minConsecutive}+ hours back-to-back`);
+            }
+            break;
           // Without this the card shows only the REDEMPTION window
           // ("Valid: 30 Oct – 11 Nov"), which reads as the dates you
           // may play. For an event promo they are deliberately

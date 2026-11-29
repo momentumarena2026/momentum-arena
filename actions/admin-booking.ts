@@ -2486,6 +2486,13 @@ export async function adminCreateBooking(data: {
               (s) => bowlingPriceMap.get(`${s.hour}:${s.minute}`) ?? 0,
             )
           : data.hours.map((h) => priceMap.get(h) ?? peakPrice),
+        // Same reason, for conditions about the SHAPE of the booking
+        // rather than its price (MIN_CONSECUTIVE_SLOTS). Without it a
+        // block-rate coupon would refuse every counter booking, since
+        // "we could not tell" deliberately means "no" there.
+        adminSlotHours: data.bowlingSlots
+          ? data.bowlingSlots.map((s) => s.hour)
+          : data.hours,
       });
       if (!verdict.valid || !verdict.discountAmount) {
         return {
