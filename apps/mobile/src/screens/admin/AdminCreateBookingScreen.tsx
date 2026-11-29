@@ -41,6 +41,7 @@ import {
   formatRupees,
   sportLabel,
 } from "../../lib/format";
+import { hasConsecutiveRun } from "../../lib/consecutive-slots";
 import { getTodayIST } from "../../lib/ist-date";
 import type { AdminBookingsStackParamList } from "../../navigation/types";
 import { ALL_SPORTS } from "../../lib/sport-theme";
@@ -316,8 +317,36 @@ export function AdminCreateBookingScreen() {
   // points and caps at maxDiscount; FLAT is whole rupees, capped at the
   // slot sum; TARGET_PRICE is per slot. Equipment isn't discounted,
   // same as the web form.
+  /**
+   * Why the selected coupon will NOT apply to what is on screen.
+   *
+   * Only the conditions the admin can fix by re-picking slots or the
+   * date — per-customer rules stay in `restrictedNote`, because no
+   * amount of re-picking resolves those. The server refuses the whole
+   * booking with the same reason; this moves the discovery to before
+   * the customer has been quoted a number out loud.
+   */
+  const couponBlockedReason: string | null = (() => {
+    if (!couponApplies || !selectedCoupon) return null;
+    const need = selectedCoupon.minConsecutiveSlots ?? null;
+    if (need && need > 1 && !hasConsecutiveRun(hours, need)) {
+      return `Needs ${need} hours back-to-back — pick ${need} in a row for this rate`;
+    }
+    const from = selectedCoupon.bookingDateFrom ?? null;
+    const to = selectedCoupon.bookingDateTo ?? null;
+    if ((from || to) && date) {
+      if ((from && date < from) || (to && date > to)) {
+        return from && to
+          ? `Only for play dates ${from} to ${to}`
+          : `Only for play dates ${from ?? to}`;
+      }
+    }
+    return null;
+  })();
+
   const couponDiscount = (() => {
     if (!couponApplies || !selectedCoupon) return 0;
+    if (couponBlockedReason) return 0;
     if (selectedCoupon.type === "PERCENTAGE") {
       const raw = Math.floor((slotSum * selectedCoupon.value) / 10000);
       return selectedCoupon.maxDiscount !== null

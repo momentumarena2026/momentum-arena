@@ -1070,6 +1070,25 @@ Anything else means main has drifted — stop and investigate, do not push.
     `adminSlotBasePrices`) or every counter booking is refused the
     rate.
 
+    **Anything with a slot-shaped condition has FOUR places to touch,
+    not one.** The server validates, and then the web create-booking
+    form and the app's create-booking screen each PREVIEW the discount
+    with their own copy of the maths. Those previews are not cosmetic:
+    the comment in both files says it plainly — the desk reads the
+    figure out loud and collects it. A preview that ignores a
+    condition quotes money the server then refuses, taking the whole
+    booking down with it. So `listAdminBookingCoupons` now returns the
+    conditions a form can evaluate (`minConsecutiveSlots`, the
+    BOOKING_DATE window), both forms zero the preview and say why, and
+    `lib/consecutive-slots.ts` is a mirrored pair with the app's copy
+    so the two previews cannot drift from each other or from the
+    server. Per-CUSTOMER rules deliberately stay in `restrictedNote`:
+    re-picking slots cannot fix those.
+
+    (While there: a per-user cap of 1,000,000 is the seeders' way of
+    writing "unlimited", and the picker was rendering it as
+    "1000000× per customer" at the booking desk.)
+
 18. **GitHub's scheduled workflows are delivering about 7 runs a day, whatever
     you ask for.** Not a challenges problem — every `cron-*.yml` in this repo
     is affected, and the schedule in the file is not what happens. Measured
@@ -2137,8 +2156,11 @@ the real rendered copy and correctly declined free slots on a night with none.
   push copy and the ARTWORK all read them (`scripts/render-december-creative.ts` renders
   the banners and the Instagram post from the same numbers), so a poster cannot quote a
   rate the coupon does not give. Gotcha 36 has the part that is not obvious.
-- `lib/consecutive-slots.ts` ↔ `tests/consecutive-slots.test.ts` — "at least N hours in a
-  row", behind the MIN_CONSECUTIVE_SLOTS coupon condition. Must never normalise an hour
+- `lib/consecutive-slots.ts` ↔ `apps/mobile/src/lib/consecutive-slots.ts` ↔
+  `tests/consecutive-slots.parity.test.ts` — "at least N hours in a
+  row", behind the MIN_CONSECUTIVE_SLOTS coupon condition. A mirrored pair because both
+  admin create-booking surfaces preview the discount themselves and must agree with the
+  server; behaviour is pinned by `tests/consecutive-slots.test.ts`. Must never normalise an hour
   into 0–23: the arena's late slots are 24/25/26 and a 23:00→01:00 block is consecutive
   only by that arithmetic.
 - `lib/cafe-capture.ts` ↔ `apps/mobile/src/lib/cafe-capture.ts` ↔
