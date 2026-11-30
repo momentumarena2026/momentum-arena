@@ -1,14 +1,26 @@
 /**
- * Put the December Night Slam banners on the website and in the app.
+ * Put the December Night Slam banner on the website and in the app.
  *
- * Three placements, one row each so they can be retired or reordered
- * independently:
+ * ONE row carrying all three placements, because `placement` is an
+ * array and the admin screen offers it as a multi-select:
  *   HOME_TOP        the full-width strip above the fold
  *   BOOK_SPORT      the choose-your-sport page, where intent is highest
  *   SLOT_SELECTION  the slot grid, restricted to CRICKET and FOOTBALL
  *                   via `slotSports` — a pickleball player seeing a
  *                   cricket-and-football offer is noise, and worse, it
  *                   reads as a price they could get.
+ *
+ * It first shipped as three rows, on the theory that they could then
+ * be retired independently. They never would be — it is one campaign
+ * with one end date — and the cost was immediate: three identical
+ * cards filling the admin banner list, where the only way to tell
+ * them apart is the placement chip.
+ *
+ * `slotSports` is safe to carry on the merged row. It is read by
+ * `bannerRelevantToSport`, which returns true the moment there is no
+ * sport in context, and only the slot page passes one (see
+ * PromoBannerSlot's `sportSlug`). So home and choose-your-sport show
+ * the banner to everybody while the slot grid still filters.
  *
  * ── THE BANNER RETIRES ITSELF ────────────────────────────────────────
  * Each row is linked to the NIGHT1800 coupon by `couponId`.
@@ -44,26 +56,22 @@ const ASPECT = 3;
 
 const ENDS_AT = new Date(`${DECEMBER_TO}T23:59:59+05:30`);
 
-type Row = {
-  title: string;
-  placement: BannerPlacement[];
-  slotSports: Sport[];
-  sortOrder: number;
-};
-
-const ROWS: Row[] = [
-  { title: "December Night Slam — home", placement: ["HOME_TOP"], slotSports: [], sortOrder: 0 },
-  { title: "December Night Slam — book", placement: ["BOOK_SPORT"], slotSports: [], sortOrder: 0 },
-  {
-    title: "December Night Slam — slots",
-    placement: ["SLOT_SELECTION"],
-    // Cricket and football only: the offer does not touch the other
-    // sports, and a banner on a pickleball slot page would advertise
-    // a rate that court never gets.
-    slotSports: ["CRICKET", "FOOTBALL"],
-    sortOrder: 0,
-  },
+/** The three rows this replaced, deleted on sight so an environment
+ *  seeded before the merge ends up with one banner and not four. */
+const LEGACY_TITLES = [
+  "December Night Slam — home",
+  "December Night Slam — book",
+  "December Night Slam — slots",
 ];
+
+const TITLE = "December Night Slam";
+const PLACEMENTS: BannerPlacement[] = [
+  "HOME_TOP",
+  "BOOK_SPORT",
+  "SLOT_SELECTION",
+];
+/** Cricket and football only, and only where a sport is in context. */
+const SLOT_SPORTS: Sport[] = ["CRICKET", "FOOTBALL"];
 
 async function main() {
   const url = process.env.DATABASE_URL ?? "";
@@ -100,42 +108,50 @@ async function main() {
   );
   console.log(`artwork: ${WEB_IMAGE} (web) · ${APP_IMAGE} (app) · ₹${DECEMBER_NIGHT_RATE}\n`);
 
-  for (const row of ROWS) {
-    const existing = await db.promoBanner.findFirst({
-      where: { title: row.title },
-      select: { id: true },
-    });
-    const data = {
-      imageUrl: WEB_IMAGE,
-      appImageUrl: APP_IMAGE,
-      aspectRatio: ASPECT,
-      linkUrl: "/book",
-      placement: row.placement,
-      slotSports: row.slotSports,
-      couponId: coupon?.id ?? null,
-      startsAt: null,
-      endsAt: ENDS_AT,
-      isActive: true,
-      sortOrder: row.sortOrder,
-    };
-
-    if (DRY_RUN) {
-      console.log(
-        `  WOULD ${existing ? "UPDATE" : "CREATE"}  ${row.title}  [${row.placement.join(", ")}]` +
-          `${row.slotSports.length ? ` sports=${row.slotSports.join("+")}` : ""}`,
-      );
-      continue;
-    }
-
-    if (existing) {
-      await db.promoBanner.update({ where: { id: existing.id }, data });
-    } else {
-      await db.promoBanner.create({ data: { ...data, title: row.title } });
-    }
+  const legacy = await db.promoBanner.findMany({
+    where: { title: { in: LEGACY_TITLES } },
+    select: { id: true, title: true },
+  });
+  if (legacy.length > 0) {
     console.log(
-      `  ${existing ? "updated" : "created"}  ${row.title}  [${row.placement.join(", ")}]` +
-        `${row.slotSports.length ? ` sports=${row.slotSports.join("+")}` : ""}`,
+      `  ${DRY_RUN ? "WOULD REMOVE" : "removing"} ${legacy.length} per-placement row(s) ` +
+        `superseded by the single multi-placement banner`,
     );
+    for (const l of legacy) console.log(`      - ${l.title}`);
+    if (!DRY_RUN) {
+      await db.promoBanner.deleteMany({ where: { id: { in: legacy.map((l) => l.id) } } });
+    }
+  }
+
+  const existing = await db.promoBanner.findFirst({
+    where: { title: TITLE },
+    select: { id: true },
+  });
+  const data = {
+    imageUrl: WEB_IMAGE,
+    appImageUrl: APP_IMAGE,
+    aspectRatio: ASPECT,
+    linkUrl: "/book",
+    placement: PLACEMENTS,
+    slotSports: SLOT_SPORTS,
+    couponId: coupon?.id ?? null,
+    startsAt: null,
+    endsAt: ENDS_AT,
+    isActive: true,
+    sortOrder: 0,
+  };
+
+  if (DRY_RUN) {
+    console.log(
+      `  WOULD ${existing ? "UPDATE" : "CREATE"}  ${TITLE}  [${PLACEMENTS.join(", ")}]` +
+        `  slots=${SLOT_SPORTS.join("+")}`,
+    );
+  } else if (existing) {
+    await db.promoBanner.update({ where: { id: existing.id }, data });
+    console.log(`  updated  ${TITLE}  [${PLACEMENTS.join(", ")}]  slots=${SLOT_SPORTS.join("+")}`);
+  } else {
+    await db.promoBanner.create({ data: { ...data, title: TITLE } });
+    console.log(`  created  ${TITLE}  [${PLACEMENTS.join(", ")}]  slots=${SLOT_SPORTS.join("+")}`);
   }
 
   console.log(
