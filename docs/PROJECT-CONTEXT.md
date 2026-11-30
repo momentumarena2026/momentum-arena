@@ -2152,10 +2152,12 @@ the real rendered copy and correctly declined free slots on a night with none.
 
 **Server / shared**
 - `lib/december-2026.ts` ↔ `tests/december-2026.test.ts` — the December Night Slam
-  constants: rate, window, the two-hour minimum, the six push days. The coupon seed, the
-  push copy and the ARTWORK all read them (`scripts/render-december-creative.ts` renders
-  the banners and the Instagram post from the same numbers), so a poster cannot quote a
-  rate the coupon does not give. Gotcha 36 has the part that is not obvious.
+  constants: rate, window, the two-hour minimum, the six push days. The coupon seed and
+  the push copy read them, and the tests assert the copy quotes the real figure. The
+  ARTWORK does not: the venue supplied finished creative (banners at
+  `public/promo/december-night-slam-{web,app}.webp`, the Instagram square as a file they
+  post by hand), so the images are the one place a stale price could survive a change to
+  these constants — check them by eye when the rate moves. Gotcha 36 has the rest.
 - `lib/consecutive-slots.ts` ↔ `apps/mobile/src/lib/consecutive-slots.ts` ↔
   `tests/consecutive-slots.parity.test.ts` — "at least N hours in a
   row", behind the MIN_CONSECUTIVE_SLOTS coupon condition. A mirrored pair because both
