@@ -81,14 +81,22 @@ async function main() {
     where: { code: DECEMBER_CODE },
     select: { id: true, isActive: true, validUntil: true },
   });
-  if (!coupon) {
+  // A DRY RUN of the whole campaign hits this before the coupon step
+  // has created anything, so a missing coupon there is expected and
+  // must not fail the rehearsal — that is the run you do precisely to
+  // find out whether the real one will work. On a real run it stays a
+  // hard stop: a banner with no couponId does not retire with the
+  // offer, and January opens with December's price on the homepage.
+  if (!coupon && !DRY_RUN) {
     throw new Error(
       `Coupon ${DECEMBER_CODE} does not exist yet. Run scripts/seed-december-coupon.ts first — ` +
         `the banners link to it so they retire with the offer.`,
     );
   }
   console.log(
-    `coupon ${DECEMBER_CODE}: active=${coupon.isActive} until=${coupon.validUntil.toISOString()}`,
+    coupon
+      ? `coupon ${DECEMBER_CODE}: active=${coupon.isActive} until=${coupon.validUntil.toISOString()}`
+      : `coupon ${DECEMBER_CODE}: not created yet — the real run seeds it first and links these rows to it`,
   );
   console.log(`artwork: ${WEB_IMAGE} (web) · ${APP_IMAGE} (app) · ₹${DECEMBER_NIGHT_RATE}\n`);
 
@@ -104,7 +112,7 @@ async function main() {
       linkUrl: "/book",
       placement: row.placement,
       slotSports: row.slotSports,
-      couponId: coupon.id,
+      couponId: coupon?.id ?? null,
       startsAt: null,
       endsAt: ENDS_AT,
       isActive: true,
