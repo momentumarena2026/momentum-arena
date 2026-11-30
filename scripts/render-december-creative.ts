@@ -1,6 +1,18 @@
 /**
- * Render the December Night Slam artwork — web banner, app banner and
- * the Instagram square — from the campaign constants.
+ * Render the December Night Slam Instagram post from the campaign
+ * constants.
+ *
+ * ── THE BANNERS ARE NOT RENDERED HERE ANY MORE ───────────────────────
+ * The venue supplied its own web/app banner artwork, which lives at
+ * public/promo/december-night-slam-{web,app}.webp. This script used to
+ * write those two files; it no longer does, because a re-run would
+ * have silently overwritten a designer's work with a generated
+ * approximation and nobody would have noticed until the banner
+ * changed on the site.
+ *
+ * If the supplied banner ever needs replacing, replace the FILES —
+ * the PromoBanner rows point at those paths and their aspectRatio is
+ * 3, which the supplied art matches (2000×667).
  *
  * ── WHY A SCRIPT AND NOT A DESIGN FILE ───────────────────────────────
  * Every number on this artwork is a promise the counter has to honour.
@@ -35,9 +47,7 @@ const CHROME =
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
 const outFlag = process.argv.indexOf("--out");
-const OVERRIDE = outFlag !== -1 ? process.argv[outFlag + 1] : null;
-const SERVED_DIR = OVERRIDE ?? join(process.cwd(), "public", "promo");
-const DELIVERABLE_DIR = OVERRIDE ?? process.cwd();
+const OUT_DIR = outFlag !== -1 ? process.argv[outFlag + 1] : process.cwd();
 const TMP = join(process.cwd(), ".creative-tmp");
 
 /** Brand marks, inlined so the render needs no server. */
@@ -68,31 +78,23 @@ type Variant = {
   name: string;
   width: number;
   height: number;
-  /** "wide" = 3:1 banner, "square" = 1080 Instagram post. */
-  shape: "wide" | "square";
   webp: boolean;
-  /** "served" = public/promo, fetched by the site and the app.
-   *  "deliverable" = repo root, a file the venue posts by hand. The
-   *  square must NOT sit in public/: it is a third of a megabyte that
-   *  nothing on the site requests. */
-  dest: "served" | "deliverable";
 };
 
 const VARIANTS: Variant[] = [
-  { name: "december-night-slam-web", width: 1500, height: 500, shape: "wide", webp: true, dest: "served" },
-  { name: "december-night-slam-app", width: 1080, height: 360, shape: "wide", webp: true, dest: "served" },
+  // The square only. It is written to the repo root, not public/: it
+  // is a file the venue posts by hand, and nothing on the site
+  // requests it.
   {
     name: "Momentum-Arena-December-Offer",
     width: 1080,
     height: 1080,
-    shape: "square",
     webp: false,
-    dest: "deliverable",
   },
 ];
 
 function html(v: Variant): string {
-  const square = v.shape === "square";
+  const square = true;
   // A 3:1 banner and a 1:1 post are DIFFERENT COMPOSITIONS, not one
   // layout scaled: `k` only scales the banner between its two sizes,
   // which ARE the same composition.
@@ -286,27 +288,6 @@ function html(v: Variant): string {
     text-shadow:0 ${px(2)} ${px(14)} rgba(0,0,0,.8)}
   `;
 
-  const wide = `
-  .lamp.l{width:${px(120)};height:${px(120)};top:${px(-34)};left:${px(120)}}
-  .lamp.r{width:${px(150)};height:${px(150)};top:${px(-48)};right:${px(300)}}
-  .throw.l{top:${px(10)};left:${px(-40)};width:${px(460)};height:${px(560)};
-    transform:rotate(8deg)}
-  .throw.r{top:${px(-10)};right:${px(140)};width:${px(520)};height:${px(620)};
-    transform:rotate(-9deg)}
-  /* Fully on canvas: this is the brand mark, so it does not get
-     cropped by the edge for the sake of a dynamic angle. */
-  .ball{width:${px(400)};height:${px(400)};top:${px(52)};right:${px(26)};
-    transform:rotate(-8deg)}
-  .ballglow{width:${px(300)};height:${px(300)};top:${px(100)};right:${px(60)}}
-  .wrap{padding:${px(44)} ${px(60)};display:grid;
-    grid-template-columns:auto auto 1fr;align-items:center;column-gap:${px(46)}}
-  .col-id{display:flex;flex-direction:column;justify-content:center;gap:${px(14)}}
-  .col-price{display:flex;flex-direction:column;align-items:flex-start;gap:${px(12)}}
-  .head{font-size:${px(66)}}
-  .meta{gap:${px(11)};font-size:${px(17)}}
-  .foot{font-size:${px(15)};display:flex;gap:${px(9)};margin-top:${px(4)}}
-  `;
-
   const scenery = `
     <div class="stage">
       <div class="sky"></div>
@@ -322,8 +303,7 @@ function html(v: Variant): string {
       <div class="grain"></div>
     </div>`;
 
-  const body = square
-    ? `
+  const body = `
     <div class="wrap">
       <div class="brandrow">
         ${LOGO ? `<img src="${LOGO}" alt="">` : ""}
@@ -343,45 +323,19 @@ function html(v: Variant): string {
       <div class="foot"><span>Book on the app</span><span>·</span>
         <b>momentumarena.com</b></div>
     </div>`
-    : `
-    <div class="wrap">
-      <div class="col-id">
-        <div class="brandrow">
-          ${LOGO ? `<img src="${LOGO}" alt="">` : ""}
-          <div class="brand">MOMENTUM ARENA</div>
-        </div>
-        <div class="head">Night<br><em>Slam</em></div>
-        <div class="meta"><span>Cricket</span><span class="dot">•</span><span>Football</span>
-          <span class="dot">•</span><span>${NIGHT_BAND}</span></div>
-      </div>
-      <div class="col-price">
-        <div class="eyebrow">1&ndash;31 December</div>
-        <div class="slab">
-          <span class="cur">₹</span><span class="n">${DECEMBER_NIGHT_RATE}</span>
-          <span class="per">per hour</span>
-        </div>
-        <div class="wasrow"><s>₹${DECEMBER_PEAK_RATE}</s><span>&middot;</span>
-          <b>save ₹${DECEMBER_MIN_SAVING}</b></div>
-        <div class="cond">Minimum ${DECEMBER_MIN_CONSECUTIVE} hours back-to-back</div>
-        <div class="foot"><span>Book on the app</span><span>·</span>
-          <b>momentumarena.com</b></div>
-      </div>
-      <div></div>
-    </div>`;
 
   return `<!doctype html>
 <html><head><meta charset="utf-8">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow+Condensed:wght@500;600;700&family=Michroma&display=swap" rel="stylesheet">
-<style>${shared}${square ? sq : wide}</style></head>
+<style>${shared}${sq}</style></head>
 <body>${scenery}${body}</body></html>`;
 }
 
 function main() {
   mkdirSync(TMP, { recursive: true });
-  mkdirSync(SERVED_DIR, { recursive: true });
-  mkdirSync(DELIVERABLE_DIR, { recursive: true });
+  mkdirSync(OUT_DIR, { recursive: true });
 
   console.log(`₹${DECEMBER_NIGHT_RATE}/hour · was ₹${DECEMBER_PEAK_RATE} · min ${DECEMBER_MIN_CONSECUTIVE} hrs · ${NIGHT_BAND}`);
   console.log(`code ${DECEMBER_CODE} (auto-applied)\n`);
@@ -406,7 +360,7 @@ function main() {
       { stdio: "ignore" },
     );
 
-    const dir = v.dest === "served" ? SERVED_DIR : DELIVERABLE_DIR;
+    const dir = OUT_DIR;
     if (v.webp) {
       const webpPath = join(dir, `${v.name}.webp`);
       execFileSync("cwebp", ["-q", "88", pngPath, "-o", webpPath], {
