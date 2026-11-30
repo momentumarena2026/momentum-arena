@@ -8,6 +8,7 @@ import {
   platformRestrictionMessage,
 } from "@/lib/coupon-platform";
 import { holdPayableSlotPrices } from "@/lib/booking-amounts";
+import { hasConsecutiveRun } from "@/lib/consecutive-slots";
 import { requireAdmin } from "@/lib/admin-auth";
 
 export interface CouponValidationResult {
@@ -93,6 +94,17 @@ interface ValidateCouponContext {
    * user.
    */
   adminSlotBasePrices?: number[];
+  /**
+   * The HOURS being booked, for conditions about the shape of the
+   * booking rather than its price — today MIN_CONSECUTIVE_SLOTS.
+   *
+   * Same trust model as `adminSlotBasePrices` and for the same reason:
+   * this arrives from the client, so it is believed only behind a real
+   * admin session. Customer paths pass `holdId` and the hours are read
+   * from the hold, which cannot be forged because the lookup is scoped
+   * to the user.
+   */
+  adminSlotHours?: number[];
 }
 
 /**
@@ -128,6 +140,43 @@ async function payableSlotPrices(
     // Shape-check what an admin sent, so a malformed form submission
     // cannot produce a NaN discount that later reads as a free booking.
     if (!supplied.every((p) => Number.isInteger(p) && p >= 0)) return [];
+    return supplied;
+  }
+
+  return [];
+}
+
+/**
+ * The hours this booking covers, read from the database and scoped to
+ * the user the context claims to be.
+ *
+ * Returns [] for anything that is not a live hold belonging to this
+ * user, which makes a MIN_CONSECUTIVE_SLOTS coupon refuse. Failing
+ * closed matters here: the condition's whole job is to withhold a rate
+ * until the customer books a block, so "we could not tell" has to mean
+ * "no" or the rule is advisory.
+ */
+async function payableSlotHours(
+  context: ValidateCouponContext,
+): Promise<number[]> {
+  if (context.holdId && context.userId) {
+    const hold = await db.slotHold.findFirst({
+      where: { id: context.holdId, userId: context.userId },
+      select: { hours: true },
+    });
+    return hold?.hours ?? [];
+  }
+
+  // The admin counter path, which has hours but no hold. Believed only
+  // behind a real admin session — see `adminSlotHours`.
+  const supplied = context.adminSlotHours;
+  if (supplied && supplied.length > 0) {
+    try {
+      await requireAdmin();
+    } catch {
+      return [];
+    }
+    if (!supplied.every((h) => Number.isInteger(h) && h >= 0)) return [];
     return supplied;
   }
 
@@ -410,6 +459,24 @@ export async function validateCoupon(
                 error: `This coupon is only valid between ${startHour}:00 and ${endHour}:00`,
               };
             }
+          }
+          break;
+        }
+        case "MIN_CONSECUTIVE_SLOTS": {
+          // The offer is sold as a BLOCK: two hours with a gap leaves
+          // the pitch empty in between, which is the thing it exists
+          // to avoid. So this asks for a run, not a count — see
+          // lib/consecutive-slots.ts.
+          const minConsecutive = Math.max(
+            1,
+            Number((condValue as { minConsecutive?: number }).minConsecutive ?? 2),
+          );
+          const hours = await payableSlotHours(context);
+          if (!hasConsecutiveRun(hours, minConsecutive)) {
+            return {
+              valid: false,
+              error: `Book at least ${minConsecutive} hours back-to-back to get this rate`,
+            };
           }
           break;
         }

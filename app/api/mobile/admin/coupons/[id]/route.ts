@@ -53,6 +53,11 @@ const conditionSchema = z.object({
     "BIRTHDAY",
     "REFERRAL",
     "FIRST_APP_BOOKING",
+    // BOOKING_DATE was already missing here while the create route
+    // accepted it — an edit through the app would have rejected a
+    // dated event promo. Both listed now.
+    "BOOKING_DATE",
+    "MIN_CONSECUTIVE_SLOTS",
   ]),
   conditionValue: z.string(),
 });

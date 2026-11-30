@@ -1,0 +1,142 @@
+name: Seed December Night Slam campaign
+
+# DATA only — idempotent, safe to re-run.
+#
+#   COUPON    NIGHT1800: a TARGET_PRICE coupon putting cricket and
+#             football night slots at ₹1800/hour on play dates
+#             1–31 Dec, when the customer books at least 2 hours
+#             back-to-back. It prints what the rate does to every
+#             court and band first, REFUSES if the figure discounts
+#             nothing, and REFUSES if it would reach a DAYTIME band —
+#             the offer is advertised as night-only and nothing in the
+#             coupon enforces that except the price table.
+#
+#   BANNERS   three PromoBanner rows (home, book-sport, slot grid),
+#             linked to the coupon so they retire with it on 1 Jan.
+#             Artwork is committed under public/promo.
+#
+#   WINDOWS   six one-day DailyPushOccasion rows — launch, four
+#             Fridays, and a last call — plus the six dated lines.
+#             NOT thirty-one: a dated occasion sets the everyday pool
+#             aside, so a month-long window would mean a month in
+#             which the only thing anybody hears from us is this offer.
+#
+# The push script REPLAYS all six days through the real selection
+# logic and fails unless each resolves to its own line, and replays a
+# non-campaign December day to prove the windows are shut the rest of
+# the month.
+#
+# ── ORDER MATTERS ─────────────────────────────────────────────────────
+# 1. The COUPON needs `MIN_CONSECUTIVE_SLOTS` in the
+#    CouponConditionType enum. `prisma db push` runs inside the VERCEL
+#    BUILD, so this workflow must run AFTER the deploy carrying the
+#    schema. The guard below turns the bare Postgres 22P02 into that
+#    instruction.
+# 2. The BANNERS link to the coupon, so they run after it. The script
+#    refuses with that instruction if the coupon is missing.
+# 3. The PUSH rows sit on the existing schema and can run any time.
+#
+# Defaults to STAGING. Production is a deliberate choice in the dropdown.
+#
+#   gh workflow run seed-december-campaign.yml -f environment=staging -f dry_run=true
+#   gh workflow run seed-december-campaign.yml -f environment=production
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Which DB to write to"
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+      dry_run:
+        description: "Print what would change and write nothing"
+        required: false
+        default: false
+        type: boolean
+      what:
+        description: "Which part to seed"
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - coupon-only
+          - banners-only
+          - push-only
+
+jobs:
+  seed:
+    name: Seed the December campaign data
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ inputs.environment == 'production' && secrets.PRODUCTION_DB_URL || secrets.STAGING_DB_URL }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify DATABASE_URL is set
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL is empty for environment=${{ inputs.environment }}"
+            exit 1
+          fi
+          echo "DATABASE_URL is set (${#DATABASE_URL} chars) for ${{ inputs.environment }}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      # MIN_CONSECUTIVE_SLOTS is a new enum member. Without it in the
+      # database the condition insert fails with a bare Postgres 22P02
+      # ("invalid input value for enum") that reads like a code bug;
+      # this turns it into the actual instruction.
+      - name: Check the MIN_CONSECUTIVE_SLOTS enum has landed
+        if: ${{ inputs.what == 'all' || inputs.what == 'coupon-only' }}
+        run: |
+          npx tsx -e '
+            import { PrismaClient } from "@prisma/client";
+            const db = new PrismaClient();
+            db.$queryRawUnsafe(
+              `SELECT 1 FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = $$CouponConditionType$$ AND e.enumlabel = $$MIN_CONSECUTIVE_SLOTS$$`
+            ).then((r) => {
+              if (!Array.isArray(r) || r.length === 0) {
+                console.error("::error::CouponConditionType has no MIN_CONSECUTIVE_SLOTS value — deploy the schema first (Vercel runs prisma db push in the build), then re-run this.");
+                process.exit(1);
+              }
+              console.log("MIN_CONSECUTIVE_SLOTS is present in the CouponConditionType enum");
+              process.exit(0);
+            });
+          '
+
+      - name: Seed the NIGHT1800 coupon
+        if: ${{ inputs.what == 'all' || inputs.what == 'coupon-only' }}
+        run: >-
+          npx tsx scripts/seed-december-coupon.ts
+          ${{ inputs.dry_run && '--dry-run' || '--allow-production' }}
+
+      # After the coupon: the rows link to it by id so they retire with
+      # the offer rather than needing their own end date maintained.
+      - name: Seed the banners
+        if: ${{ inputs.what == 'all' || inputs.what == 'banners-only' }}
+        run: >-
+          npx tsx scripts/seed-december-banners.ts
+          ${{ inputs.dry_run && '--dry-run' || '--allow-production' }}
+
+      - name: Seed the push windows and lines
+        if: ${{ inputs.what == 'all' || inputs.what == 'push-only' }}
+        run: >-
+          npx tsx scripts/seed-december-push.ts
+          ${{ inputs.dry_run && '--dry-run' || '--allow-production' }}

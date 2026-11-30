@@ -23,6 +23,7 @@ import {
 import { formatPrice } from "@/lib/pricing";
 import { getTodayIST } from "@/lib/ist-date";
 import { PhoneInput } from "@/components/ui/phone-input";
+import { hasConsecutiveRun } from "@/lib/consecutive-slots";
 import {
   computeAutoApplyDiscount,
   type ActiveSportPromo,
@@ -252,6 +253,11 @@ export function CreateBookingForm({
        *  apply to every customer. Shown so a server rejection isn't a
        *  surprise. */
       restrictedNote: string | null;
+      /** Conditions this form can check against the slots on screen —
+       *  see `slotConditions` in lib/admin-coupon-options.ts. */
+      minConsecutiveSlots: number | null;
+      bookingDateFrom: string | null;
+      bookingDateTo: string | null;
     }[]
   >([]);
   const [selectedCouponCode, setSelectedCouponCode] = useState("");
@@ -372,8 +378,49 @@ export function CreateBookingForm({
   // server's own validation, which is why the ₹500 this used to show was
   // never actually charged. It was still wrong where it mattered: the
   // counter reads this number out loud and collects that much cash.
+  /**
+   * Why the selected coupon will NOT apply to what is on screen — or
+   * null when it will.
+   *
+   * The desk reads the preview figure out loud and collects it, so a
+   * preview that ignores a condition is worse than showing none. The
+   * server re-checks all of this and refuses the whole booking with
+   * the same reason; this just moves the discovery to before the
+   * customer has been quoted a number.
+   *
+   * Only conditions the ADMIN CAN FIX BY CHANGING THE SELECTION live
+   * here. Per-customer rules stay in `restrictedNote`, because no
+   * amount of re-picking slots resolves them.
+   */
+  const couponBlockedReason: string | null = (() => {
+    if (!showCouponBox || !selectedCoupon) return null;
+    const need = selectedCoupon.minConsecutiveSlots;
+    if (need && need > 1) {
+      // Bowling-machine picks are half-hour slots and this offer shape
+      // does not describe them; the coupons that carry the condition
+      // exclude that category anyway.
+      const hours = isBowlingConfig ? [] : selectedHours;
+      if (!hasConsecutiveRun(hours, need)) {
+        return `Needs ${need} hours back-to-back — pick ${need} in a row for this rate`;
+      }
+    }
+    const from = selectedCoupon.bookingDateFrom;
+    const to = selectedCoupon.bookingDateTo;
+    if ((from || to) && date) {
+      if ((from && date < from) || (to && date > to)) {
+        return from && to
+          ? `Only for play dates ${from} to ${to}`
+          : `Only for play dates ${from ?? to}`;
+      }
+    }
+    return null;
+  })();
+
   const couponDiscount = (() => {
     if (!showCouponBox || !selectedCoupon) return 0;
+    // A blocked coupon previews zero rather than a figure the server
+    // is about to refuse.
+    if (couponBlockedReason) return 0;
     if (selectedCoupon.type === "PERCENTAGE") {
       const raw = Math.floor((totalPrice * selectedCoupon.value) / 10000);
       return selectedCoupon.maxDiscount !== null
@@ -1419,6 +1466,11 @@ export function CreateBookingForm({
                 (window, usage caps, user eligibility) when the booking is
                 created. Mutually exclusive with a custom amount.
               </p>
+              {selectedCoupon && couponBlockedReason && (
+                <p className="mt-1 text-xs text-amber-400">
+                  {couponBlockedReason}
+                </p>
+              )}
               {selectedCoupon && couponDiscount > 0 && (
                 <p className="text-xs text-emerald-300">
                   Saves {formatPrice(couponDiscount)} —{" "}

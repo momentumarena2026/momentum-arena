@@ -250,6 +250,13 @@ export interface AdminBookingCoupon {
   /** "First Time only · once per customer" — why the server might still
    *  reject it for this particular customer. */
   restrictedNote: string | null;
+  /** Conditions the create screen can check against the slots on
+   *  screen, so the counter is not quoted a discount the server will
+   *  refuse. Optional on the wire so an older app talking to a newer
+   *  server — or the reverse — still parses. */
+  minConsecutiveSlots?: number | null;
+  bookingDateFrom?: string | null;
+  bookingDateTo?: string | null;
 }
 
 export interface AvailableSlot {

@@ -206,6 +206,16 @@ enum CouponConditionType {
   // coupon can be redeemed) — this gates WHICH DAY is being booked.
   // Used for event promos (e.g. worldcup-final-day football discount).
   BOOKING_DATE
+  // Valid only when the booking contains a block of at least N hours
+  // IN A ROW: conditionValue {"minConsecutive": 2}.
+  //
+  // Distinct from MIN_AMOUNT, which a two-hour booking would also
+  // satisfy — but so would one expensive hour, and so would two hours
+  // with a gap between them. This offer is sold as a block (the pitch
+  // must not sit empty in the middle), so the rule is about shape, not
+  // size. Evaluated against the hold's `hours`, server-side; a context
+  // with no hold cannot satisfy it and is refused.
+  MIN_CONSECUTIVE_SLOTS
 }
 
 enum UserGroupType {
