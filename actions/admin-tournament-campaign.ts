@@ -5,6 +5,13 @@ import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
 import { fireMilestone, draftCampaign } from "@/lib/tournament-campaign";
+// The TYPE lives in the plain lib module, never here: every export of a
+// "use server" file is compiled into a server-action reference — including
+// a bare type export — which produces a runtime export that does not
+// exist. TypeScript erases it, so it fails at build/render and never at
+// `tsc`. Same reason TournamentWizardInput is not re-exported from
+// actions/admin-tournaments.ts.
+import type { RegDriveSettings } from "@/lib/tournament-reg-drive";
 
 async function gate() {
   return requireAdmin("MANAGE_TOURNAMENTS");
@@ -103,5 +110,115 @@ export async function sendCampaignItemNow(
   if (res.fired === 0) {
     return { success: false, error: "Nothing sent — check the item (banner needs an image)" };
   }
+  return { success: true };
+}
+
+// ── The registration drive's own settings ────────────────────────────
+//
+// `regDriveEnabled` and `regDriveHourIST` had no writer anywhere in the
+// app: the create/edit wizard does not carry them, so every tournament
+// ever made sat on the schema default and the only way to move one was
+// a script against the database.
+//
+// They live here rather than in the wizard because the hour and the
+// copy it sends are one decision — the drive's lines are edited a few
+// inches below this panel — and because the wizard is already long
+// enough that a field used once per tournament would be noise in it.
+//
+// `driveSettingsRefusal` already existed, fully tested, with no caller.
+// It was written for this screen.
+
+const driveSettingsSchema = z.object({
+  enabled: z.boolean(),
+  hourIST: z.number().int().min(0).max(23),
+});
+
+export async function getRegDriveSettings(
+  tournamentId: string
+): Promise<RegDriveSettings> {
+  await gate();
+  const t = await db.tournament.findUnique({
+    where: { id: tournamentId },
+    select: {
+      status: true,
+      regDriveEnabled: true,
+      regDriveHourIST: true,
+      regCloseAt: true,
+      totalTeams: true,
+    },
+  });
+  if (!t) throw new Error("Tournament not found");
+
+  const [settings, confirmedTeams, pendingTeams, enabledLines] = await Promise.all([
+    db.dailyPushSettings.findUnique({ where: { id: "singleton" } }),
+    db.tournamentTeam.count({ where: { tournamentId, status: "CONFIRMED" } }),
+    db.tournamentTeam.count({ where: { tournamentId, status: "PENDING_PAYMENT" } }),
+    db.tournamentCampaignItem.count({
+      where: { tournamentId, recurring: true, kind: "PUSH", enabled: true },
+    }),
+  ]);
+
+  const { driveRefusal, driveSendTimeToday } = await import("@/lib/tournament-reg-drive");
+  const refusal = driveRefusal(
+    {
+      status: t.status,
+      regDriveEnabled: t.regDriveEnabled,
+      regDriveHourIST: t.regDriveHourIST,
+      regCloseAt: t.regCloseAt,
+      totalTeams: t.totalTeams,
+      confirmedTeams,
+      pendingTeams,
+      enabledLines,
+    },
+    driveSendTimeToday(t.regDriveHourIST, new Date())
+  );
+
+  return {
+    enabled: t.regDriveEnabled,
+    hourIST: t.regDriveHourIST,
+    status: t.status,
+    quietFromHour: settings?.quietFromHour ?? 22,
+    quietToHour: settings?.quietToHour ?? 8,
+    dailyPushHourIST: settings?.sendHourIST ?? 19,
+    dailyPushEnabled: settings?.enabled ?? false,
+    confirmedTeams,
+    totalTeams: t.totalTeams,
+    enabledLines,
+    refusal,
+  };
+}
+
+export async function updateRegDriveSettings(
+  tournamentId: string,
+  input: unknown
+): Promise<{ success: boolean; error?: string }> {
+  await gate();
+  const parsed = driveSettingsSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Invalid data" };
+  }
+  const { enabled, hourIST } = parsed.data;
+
+  // Quiet hours belong to the daily push's settings row; the drive
+  // borrows them rather than keeping a second copy that could drift.
+  const settings = await db.dailyPushSettings.findUnique({
+    where: { id: "singleton" },
+    select: { quietFromHour: true, quietToHour: true },
+  });
+  const { driveSettingsRefusal } = await import("@/lib/tournament-reg-drive");
+  const refusal = driveSettingsRefusal(hourIST, {
+    quietFromHour: settings?.quietFromHour ?? 22,
+    quietToHour: settings?.quietToHour ?? 8,
+  });
+  // Refused even when the drive is being switched OFF: saving an hour
+  // that can never fire would sit there looking configured until
+  // somebody switched it on months later and wondered why.
+  if (refusal) return { success: false, error: refusal };
+
+  await db.tournament.update({
+    where: { id: tournamentId },
+    data: { regDriveEnabled: enabled, regDriveHourIST: hourIST },
+  });
+  revalidatePath(`/admin/tournaments/${tournamentId}`);
   return { success: true };
 }

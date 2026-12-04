@@ -20,6 +20,8 @@ import {
   pickDriveLine,
   renderDriveCopy,
   driveSettingsRefusal,
+  driveSendTimeToday,
+  istHourOf,
   type DriveTournamentFacts,
   type DriveLimits,
   type DriveLine,
@@ -336,4 +338,63 @@ test("a drive CANNOT run forever: every exit is reachable on its own", () => {
     null,
     "close date should stop the drive",
   );
+});
+
+// ── The admin screen's "will it send today?" question ────────────────
+
+test("driveSendTimeToday lands on the send hour, IST, today", () => {
+  // 09:00 UTC = 14:30 IST on the 8th.
+  const now = new Date("2026-12-08T09:00:00Z");
+  const at4pm = driveSendTimeToday(16, now);
+  assert.equal(at4pm.toISOString(), "2026-12-08T10:30:00.000Z");
+  assert.equal(istHourOf(at4pm), 16);
+});
+
+test("driveSendTimeToday uses the IST day, not the UTC one", () => {
+  // 20:00 UTC on the 8th is already 01:30 IST on the 9th. A naive UTC
+  // date here would ask about yesterday's drive.
+  const now = new Date("2026-12-08T20:00:00Z");
+  const at = driveSendTimeToday(16, now);
+  assert.equal(at.toISOString().slice(0, 10), "2026-12-09");
+  assert.equal(istHourOf(at), 16);
+});
+
+test("the send hour is the LAST refusal, so asking at it is what reveals health", () => {
+  // driveRefusal ranks its reasons: enabled, status, full, closed,
+  // lines, and only then the clock. So every real problem already
+  // outranks "not the send hour" — a DRAFT says so at any hour.
+  const draft = {
+    status: "DRAFT",
+    regDriveEnabled: true,
+    regDriveHourIST: 16,
+    regCloseAt: null,
+    totalTeams: 12,
+    confirmedTeams: 0,
+    pendingTeams: 0,
+    enabledLines: 8,
+  };
+  const at11am = new Date("2026-12-08T05:30:00Z");
+  assert.match(driveRefusal(draft, at11am) ?? "", /registration is not open/);
+
+  // The hour only decides the answer for a drive with nothing else
+  // wrong — and there, the wall clock gives the admin a sentence that
+  // reads like a fault when the drive is in fact perfectly healthy.
+  const healthy = { ...draft, status: "REG_OPEN" };
+  assert.match(driveRefusal(healthy, at11am) ?? "", /not the send hour/);
+  assert.equal(driveRefusal(healthy, driveSendTimeToday(16, at11am)), null);
+});
+
+test("a drive with nothing wrong reports nothing wrong at its send hour", () => {
+  const facts = {
+    status: "REG_OPEN",
+    regDriveEnabled: true,
+    regDriveHourIST: 16,
+    regCloseAt: new Date("2026-12-16T18:29:00Z"),
+    totalTeams: 12,
+    confirmedTeams: 3,
+    pendingTeams: 1,
+    enabledLines: 8,
+  };
+  const now = new Date("2026-12-08T05:30:00Z");
+  assert.equal(driveRefusal(facts, driveSendTimeToday(16, now)), null);
 });

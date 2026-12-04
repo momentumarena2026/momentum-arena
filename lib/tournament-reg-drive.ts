@@ -171,6 +171,54 @@ export function driveSettingsRefusal(
 }
 
 /**
+ * The instant at which this drive would next be judged today — its own
+ * send hour, in IST, on today's IST date.
+ *
+ * The admin screen needs this because `driveRefusal` answers "not the
+ * send hour" 23 times out of 24 when asked at the wall clock. That is
+ * true and useless: an admin opening the Campaign tab at 11am wants to
+ * know whether tonight's drive will go out, not that it is 11am. Ask
+ * at the send hour and every OTHER refusal — draft, full, closed, no
+ * lines — surfaces instead.
+ */
+export function driveSendTimeToday(hourIST: number, now: Date): Date {
+  const ist = new Date(now.getTime() + 5.5 * 3600_000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  const day = `${ist.getUTCFullYear()}-${p(ist.getUTCMonth() + 1)}-${p(ist.getUTCDate())}`;
+  return new Date(`${day}T${p(hourIST)}:00:00+05:30`);
+}
+
+export type RegDriveSettings = {
+  enabled: boolean;
+  hourIST: number;
+  status: string;
+  /** Shared with the daily push — the drive does not own these. */
+  quietFromHour: number;
+  quietToHour: number;
+  /**
+   * The everyday push's hour. Surfaced because the two are separate
+   * modules with separate settings and nothing stops them being
+   * pointed at the same hour — which is exactly what the column
+   * default does today.
+   */
+  dailyPushHourIST: number;
+  dailyPushEnabled: boolean;
+  confirmedTeams: number;
+  totalTeams: number;
+  enabledLines: number;
+  /**
+   * Why the drive would send nothing AT ITS OWN SEND HOUR today.
+   *
+   * Evaluated at the configured hour rather than at `new Date()` on
+   * purpose: asked right now it would answer "not the send hour" 23
+   * times out of 24, which is true, useless, and would read as a
+   * fault. The question an admin has is "will this go out today", so
+   * that is the question answered.
+   */
+  refusal: string | null;
+};
+
+/**
  * The facts the copy may refer to, computed once per run.
  *
  * Kept to things that are true of the TOURNAMENT rather than of the

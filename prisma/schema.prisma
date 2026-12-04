@@ -3748,8 +3748,21 @@ model Tournament {
   /// lib/tournament-reg-drive.ts, which refuses once the tournament is
   /// full, registration closes, or the status moves on.
   regDriveEnabled  Boolean @default(true)
-  /// IST hour it sends. Defaults to 19:00 — deliberately NOT the daily
-  /// push's 15:00, so the two automated messages cannot land together.
+  /// IST hour it sends. Set it on the tournament's Campaign tab, beside
+  /// the lines it sends — see actions/admin-tournament-campaign.ts.
+  ///
+  /// The default of 19:00 was once chosen to stay clear of the daily
+  /// push, which sat at 15:00. THAT IS NO LONGER TRUE:
+  /// `DailyPushSettings.sendHourIST` moved to 19 during the Diwali run,
+  /// so a tournament left on this default now has its drive landing in
+  /// the SAME hour as the everyday push. The default is kept because
+  /// changing it would silently re-time every existing tournament; the
+  /// Campaign tab warns when the two hours match, which is the fix an
+  /// admin can actually see.
+  ///
+  /// Hours inside quiet hours are refused on save (driveSettingsRefusal)
+  /// — an "on" drive that can never fire is the worst state, because it
+  /// reports success and does nothing.
   regDriveHourIST  Int     @default(19)
   startDate  DateTime?
   endDate    DateTime?
