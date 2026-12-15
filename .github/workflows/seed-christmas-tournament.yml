@@ -1,0 +1,112 @@
+name: Seed Momentum Christmas Cup
+
+# DATA only — idempotent, safe to re-run.
+#
+#   The Momentum Christmas Cup, created as a DRAFT: 12 teams, 4 pools
+#   of 3, 15 matches across five evenings of 7–10pm, 21–25 December.
+#   Entry ₹5,100. ₹21,000 / ₹11,000 plus trophies for the winner, the
+#   runner-up, the most runs and the most wickets.
+#
+#   It also writes the marketing campaign — the milestone one-shots and
+#   the daily registration-drive lines — and pins the drive to 16:00
+#   IST.
+#
+# ── IT STAYS A DRAFT ─────────────────────────────────────────────────
+# Nothing here publishes anything. A DRAFT tournament is invisible on
+# the website and in the app, and lib/tournament-reg-drive.ts refuses
+# every status except REG_OPEN, so NO PUSH GOES OUT until an admin
+# walks it DRAFT → PUBLISHED → REG_OPEN by hand. That is the whole
+# point of seeding it as a draft: the venue reads it first.
+#
+# ── NO NEW CRON, SO NO NEW DATABASE COST ─────────────────────────────
+# The drive rides /api/cron/tournament-reg-drive, which already runs at
+# `30 * * * *` with every other cron. `awakeMinutesPerDay` in
+# .github/db-cost-baseline.json is untouched at 120. See
+# docs/NEON-COMPUTE-COST.md.
+#
+# ── SLOTS ARE A SEPARATE, DELIBERATE CHOICE ──────────────────────────
+# `with_slots` blocks 7–10pm on the cricket full field for all five
+# dates — 15 SlotBlock rows, which take 15 PEAK hours off public sale
+# the moment it runs, in the same month the December Night Slam offer
+# is advertising night cricket. Default OFF. Existing bookings are
+# never cancelled; any already inside the window are reported so they
+# can be moved by hand.
+#
+# Defaults to STAGING. Production is a deliberate choice in the dropdown.
+#
+#   gh workflow run seed-christmas-tournament.yml -f environment=staging -f dry_run=true
+#   gh workflow run seed-christmas-tournament.yml -f environment=production
+#   gh workflow run seed-christmas-tournament.yml -f environment=production -f with_slots=true
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Which DB to write to"
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+      dry_run:
+        description: "Print what would change and write nothing"
+        required: false
+        default: false
+        type: boolean
+      with_slots:
+        description: "Also block 7–10pm on 21–25 Dec (takes 15 peak hours off sale)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  seed:
+    name: Seed the Christmas Cup
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ inputs.environment == 'production' && secrets.PRODUCTION_DB_URL || secrets.STAGING_DB_URL }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify DATABASE_URL is set
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL is empty for environment=${{ inputs.environment }}"
+            exit 1
+          fi
+          echo "DATABASE_URL is set (${#DATABASE_URL} chars) for ${{ inputs.environment }}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      # The structure assertions run inside the script before it writes
+      # anything, but running the suite first means a bad edit to
+      # lib/christmas-cup-2026.ts is caught before the database is
+      # touched at all rather than halfway through.
+      - name: Check the cup arithmetic
+        run: npx tsx --test tests/christmas-cup-2026.test.ts
+
+      - name: Seed the tournament
+        run: >-
+          npx tsx scripts/seed-christmas-tournament.ts
+          ${{ inputs.with_slots && '--with-slots' || '' }}
+          ${{ inputs.dry_run && '--dry-run' || '--allow-production' }}
+
+      - name: What happens next
+        if: ${{ !inputs.dry_run }}
+        run: |
+          echo "::notice::Created as a DRAFT — invisible, and sending nothing."
+          echo "::notice::Open registration in the admin: DRAFT → PUBLISHED → REG_OPEN."
+          echo "::notice::The REG_OPEN milestone push fires on that transition; the daily drive then sends at 16:00 IST."

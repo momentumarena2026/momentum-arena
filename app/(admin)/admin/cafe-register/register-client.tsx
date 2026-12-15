@@ -1,15 +1,18 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Upload, Loader2, Check, X, Trash2, AlertTriangle } from "lucide-react";
 import {
   extractRegisterImage,
   confirmRegisterOrders,
-  deleteCafeAlias,
-  type AliasRow,
-  type ReviewRow,
+  deleteCellSample,
+  type SampleRow,
 } from "@/actions/admin-cafe-register";
+// Types come from the reader, not from the action: a `"use server"`
+// module cannot re-export a type (gotcha 37).
+import type { ExtractResult, ReviewRow } from "@/lib/cafe-register/pipeline";
+import { candidatesForLine } from "@/lib/cafe-register/candidates";
 import { getTodayIST } from "@/lib/ist-date";
 
 type MenuOption = { id: string; name: string; price: number };
@@ -17,41 +20,56 @@ type MenuOption = { id: string; name: string; price: number };
 /**
  * Photograph the register page, check what was read, create the orders.
  *
- * The review table is the feature. Transcription saves the typing; the
- * checking is not optional, because these rows become real orders against
- * real tills and a misread digit is money. So every row arrives editable,
- * every row shows HOW it was matched, and nothing is created until the
- * admin presses the button.
+ * The review table is the feature. The reader saves the typing; the
+ * checking is not optional, because these rows become real orders
+ * against real tills and a misread digit is money.
+ *
+ * ── Why the page shows pictures, not transcriptions ──────────────────
+ *
+ * The reader does not transcribe the item column at all — it matches
+ * the cell's SHAPE against cells the admin has already labelled (see
+ * lib/cafe-register/signature.ts). So there is no text to display, and
+ * showing one would be a lie anyway. The cropped handwriting goes
+ * beside the dropdown instead, which is strictly better for checking:
+ * the admin reads the actual pen strokes rather than someone's guess at
+ * them.
+ *
+ * ── Why the price field is editable and leads ────────────────────────
+ *
+ * Four items on this menu share a name at different prices — Sprite and
+ * Thums Up at ₹20, ₹50 and ₹85 — so the price is the only column that
+ * can say which was sold. Typing it narrows the item dropdown to the
+ * one to seven items that cost that much, and teaches the price reader
+ * at the same time. It is the fastest field on the row and it does the
+ * most work.
  */
 export function CafeRegisterClient({
   menu,
-  aliases,
+  samples,
 }: {
   menu: MenuOption[];
-  aliases: AliasRow[];
+  samples: SampleRow[];
 }) {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{
-    uploadId: string | null;
-    autoMatched: number;
-  } | null>(null);
+  const [result, setResult] = useState<ExtractResult | null>(null);
   const [rows, setRows] = useState<ReviewRow[]>([]);
   // Which rows the admin changed. Kept apart from the rows themselves
-  // because it is about the EDIT, not the value — and it decides what
-  // gets learned as a deliberate correction rather than a lucky match.
+  // because it is about the EDIT, not the value.
   const [corrected, setCorrected] = useState<Set<number>>(new Set());
+  // Rows where the admin asked to see the whole menu rather than the
+  // price's candidates — for a genuine off-menu or mispriced line.
+  const [showAll, setShowAll] = useState<Set<number>>(new Set());
   // One date for the whole page. A page of the paper register IS a day,
-  // and that is almost never the day someone gets round to photographing
-  // it — which is the entire reason this field exists.
+  // and that is almost never the day someone photographs it.
   const todayKey = getTodayIST();
   const [pageDate, setPageDate] = useState(todayKey);
   const [done, setDone] = useState<string | null>(null);
 
-  const byId = new Map(menu.map((m) => [m.id, m]));
+  const byId = useMemo(() => new Map(menu.map((m) => [m.id, m])), [menu]);
 
   async function onPick(file: File) {
     setError(null);
@@ -59,12 +77,14 @@ export function CafeRegisterClient({
     setBusy(true);
     try {
       // Read locally to a data URL. The page stays in the cafe; nothing
-      // needs a public copy of the day's takings to exist.
+      // needs a public copy of the day's takings to exist, and now that
+      // no third party reads it, nothing ever leaves this server.
       const dataUrl = await shrinkToDataUrl(file);
       const res = await extractRegisterImage(dataUrl);
-      setResult({ uploadId: res.uploadId, autoMatched: res.autoMatched });
+      setResult(res);
       setRows(res.rows);
       setCorrected(new Set());
+      setShowAll(new Set());
       if (res.error) setError(res.error);
       else if (res.rows.length === 0) {
         setError("Nothing readable on that page. Try a straighter, brighter photo.");
@@ -81,6 +101,39 @@ export function CafeRegisterClient({
     if (isCorrection) setCorrected((c) => new Set(c).add(i));
   }
 
+  /**
+   * Re-narrow a row after the admin edits its price or quantity.
+   *
+   * Runs the same pure rule the server ran, so the dropdown and the
+   * server agree about what a price allows. If the item already chosen
+   * is not among the new candidates it is CLEARED rather than kept —
+   * silently leaving a ₹20 item on a row the admin just marked ₹85
+   * would create an order at the wrong money, which is the one outcome
+   * this whole screen exists to prevent.
+   */
+  function repriceRow(i: number, price: number | null, qty: number) {
+    setRows((rs) =>
+      rs.map((r, j) => {
+        if (j !== i) return r;
+        const c = candidatesForLine(menu, price, qty);
+        const stillValid = r.cafeItemId && c.ids.has(r.cafeItemId);
+        const only = c.items.length === 1 ? c.items[0].id : null;
+        const nextId = stillValid ? r.cafeItemId : only;
+        return {
+          ...r,
+          writtenPrice: price,
+          qty,
+          priceReading: c.reading,
+          candidates: c.items,
+          cafeItemId: nextId,
+          itemName: nextId ? (byId.get(nextId)?.name ?? null) : null,
+          source: nextId ? (only ? "price-only" : r.source) : "none",
+        };
+      }),
+    );
+    setCorrected((c) => new Set(c).add(i));
+  }
+
   const ready = rows.filter((r) => r.cafeItemId && r.payment);
   const blocked = rows.length - ready.length;
 
@@ -94,10 +147,11 @@ export function CafeRegisterClient({
           .map((r, i) => ({ r, i }))
           .filter(({ r }) => r.cafeItemId && r.payment)
           .map(({ r, i }) => ({
-            rawItem: r.rawItem,
+            index: r.index,
             cafeItemId: r.cafeItemId as string,
             qty: r.qty,
             payment: r.payment as "CASH" | "UPI_QR",
+            writtenPrice: r.writtenPrice,
             corrected: corrected.has(i),
           })),
       });
@@ -108,7 +162,7 @@ export function CafeRegisterClient({
       setDone(
         `Created ${res.created} order${res.created === 1 ? "" : "s"}` +
           (res.failed ? `, ${res.failed} failed` : "") +
-          `. Learned ${res.learned} shorthand${res.learned === 1 ? "" : "s"}.`,
+          `. Learned ${res.learned} cell${res.learned === 1 ? "" : "s"} of handwriting.`,
       );
       setRows([]);
       setResult(null);
@@ -116,6 +170,9 @@ export function CafeRegisterClient({
       router.refresh();
     });
   }
+
+  const taught = result?.taught;
+  const coldStart = taught != null && taught.prices === 0;
 
   return (
     <div className="space-y-6">
@@ -142,8 +199,10 @@ export function CafeRegisterClient({
           {busy ? "Reading the page…" : "Photograph or upload a page"}
         </button>
         <p className="mt-2 text-xs text-zinc-500">
-          A straight, well-lit photo of one page. Every row comes back editable —
-          nothing is created until you press the button at the bottom.
+          A straight, well-lit photo of one page, with the ruled lines visible.
+          The page is read here on the server — nothing is sent anywhere else.
+          Every row comes back editable; nothing is created until you press the
+          button at the bottom.
         </p>
       </div>
 
@@ -158,6 +217,11 @@ export function CafeRegisterClient({
         </div>
       ) : null}
 
+      {/* ── The grid it found ────────────────────────────────────── */}
+      {result?.pagePng ? (
+        <GridOverlay png={result.pagePng} overlay={result.overlay} />
+      ) : null}
+
       {/* ── Review ───────────────────────────────────────────────── */}
       {rows.length > 0 ? (
         <div className="space-y-3">
@@ -166,19 +230,31 @@ export function CafeRegisterClient({
               {rows.length} row{rows.length === 1 ? "" : "s"} read
             </h2>
             <p className="text-xs text-zinc-500">
-              {result?.autoMatched ?? 0} matched automatically
+              {result?.autoMatched ?? 0} filled in automatically
               {blocked > 0 ? ` · ${blocked} need an item or a payment method` : ""}
             </p>
           </div>
 
+          {/* The cold start, said plainly. Without this the first page
+              looks like a broken feature rather than an empty one. */}
+          {coldStart ? (
+            <p className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-4 py-3 text-xs leading-relaxed text-sky-200/90">
+              Nothing has been taught yet, so the prices and items are blank on
+              this first page — type them in and they become the examples the
+              next page is read against. Expect two or three pages of typing
+              before rows start filling themselves in.
+            </p>
+          ) : null}
+
           <div className="overflow-x-auto rounded-xl border border-zinc-800">
-            <table className="w-full min-w-[820px] text-sm">
+            <table className="w-full min-w-[880px] text-sm">
               <thead className="bg-zinc-900/60 text-left text-xs uppercase tracking-wide text-zinc-500">
                 <tr>
-                  <th className="px-3 py-2 font-medium">As written</th>
-                  <th className="px-3 py-2 font-medium">Item</th>
+                  <th className="px-3 py-2 font-medium">On the page</th>
+                  <th className="px-3 py-2 font-medium">Price written</th>
                   <th className="px-3 py-2 font-medium">Qty</th>
-                  <th className="px-3 py-2 font-medium">Price</th>
+                  <th className="px-3 py-2 font-medium">Item</th>
+                  <th className="px-3 py-2 font-medium">Charged</th>
                   <th className="px-3 py-2 font-medium">Paid by</th>
                   <th className="px-3 py-2 font-medium" />
                 </tr>
@@ -186,20 +262,68 @@ export function CafeRegisterClient({
               <tbody className="divide-y divide-zinc-800">
                 {rows.map((r, i) => {
                   const item = r.cafeItemId ? byId.get(r.cafeItemId) : null;
+                  const all = showAll.has(i);
+                  const options = all || r.candidates.length === 0 ? menu : r.candidates;
                   return (
-                    <tr key={i} className={r.cafeItemId ? "" : "bg-amber-500/5"}>
+                    <tr key={r.index} className={r.cafeItemId ? "" : "bg-amber-500/5"}>
+                      {/* The handwriting itself. No transcription to
+                          disagree with — the admin checks the strokes. */}
                       <td className="px-3 py-2">
-                        <span className="font-mono text-xs text-zinc-300">{r.rawItem}</span>
-                        {r.time ? (
-                          <span className="ml-2 text-[11px] text-zinc-600">{r.time}</span>
-                        ) : null}
-                        {/* How it was matched. A reviewer scanning twelve
-                            rows needs to know which ones to actually
-                            look at. */}
+                        {r.itemCrop ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={r.itemCrop}
+                            alt="the item as written on the page"
+                            className="h-8 max-w-[180px] rounded border border-zinc-800 bg-white object-contain"
+                          />
+                        ) : (
+                          <span className="text-xs text-zinc-600">blank</span>
+                        )}
                         <div className="mt-0.5">
-                          <SourceTag source={r.matchSource} />
+                          <SourceTag source={r.source} confidence={r.confidence} />
                         </div>
                       </td>
+
+                      {/* Leads the row, because it decides the row. */}
+                      <td className="px-3 py-2">
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs text-zinc-600">₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={r.writtenPrice ?? ""}
+                            placeholder="?"
+                            onChange={(e) => {
+                              const v = e.target.value.trim();
+                              repriceRow(i, v === "" ? null : Number(v), r.qty);
+                            }}
+                            className={`w-20 rounded border bg-zinc-950 px-2 py-1.5 text-sm text-white ${
+                              r.writtenPrice == null
+                                ? "border-amber-500/60"
+                                : "border-zinc-700"
+                            }`}
+                          />
+                        </div>
+                        {r.writtenPrice != null && r.priceReading === "line-total" && r.qty > 1 ? (
+                          <span className="mt-0.5 block text-[10px] text-zinc-500">
+                            read as the line total · ₹{Math.round((r.writtenPrice / r.qty) * 100) / 100} each
+                          </span>
+                        ) : null}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        <input
+                          type="number"
+                          min={1}
+                          value={r.qty}
+                          onChange={(e) =>
+                            repriceRow(i, r.writtenPrice, Math.max(1, Number(e.target.value) || 1))
+                          }
+                          className="w-16 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-white"
+                        />
+                      </td>
+
                       <td className="px-3 py-2">
                         <select
                           value={r.cafeItemId ?? ""}
@@ -217,35 +341,48 @@ export function CafeRegisterClient({
                             r.cafeItemId ? "border-zinc-700" : "border-amber-500/60"
                           }`}
                         >
-                          <option value="">— pick an item —</option>
-                          {menu.map((m) => (
+                          <option value="">
+                            {r.writtenPrice == null
+                              ? "— type the price first —"
+                              : "— pick an item —"}
+                          </option>
+                          {options.map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.name} · ₹{m.price}
                             </option>
                           ))}
                         </select>
+                        {/* How much the price actually narrowed things.
+                            One candidate means the row is settled. */}
+                        <div className="mt-0.5 flex items-center gap-2 text-[10px]">
+                          {r.candidates.length > 0 && !all ? (
+                            <span className="text-zinc-500">
+                              {r.candidates.length === 1
+                                ? "only item at this price"
+                                : `${r.candidates.length} items at this price`}
+                            </span>
+                          ) : null}
+                          {!all && r.candidates.length > 0 ? (
+                            <button
+                              onClick={() => setShowAll((s) => new Set(s).add(i))}
+                              className="text-zinc-600 underline hover:text-zinc-400"
+                            >
+                              show whole menu
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
-                      <td className="px-3 py-2">
-                        <input
-                          type="number"
-                          min={1}
-                          value={r.qty}
-                          onChange={(e) =>
-                            setRow(i, { qty: Math.max(1, Number(e.target.value) || 1) })
-                          }
-                          className="w-16 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-white"
-                        />
-                      </td>
+
                       <td className="px-3 py-2 text-xs">
                         {item ? (
                           <span className="text-zinc-300">₹{item.price * r.qty}</span>
                         ) : (
                           <span className="text-zinc-600">—</span>
                         )}
-                        {/* The written figure is shown, never merged. A
-                            price change, a staff discount and a misread
-                            digit look identical here and need different
-                            answers — so the admin gets both numbers. */}
+                        {/* The written figure is never merged into the
+                            charge. A price change, a staff discount and
+                            a misread digit look identical here and need
+                            different answers — so both numbers show. */}
                         {r.priceWarning ? (
                           <span
                             className="ml-2 inline-flex items-center gap-1 text-amber-300"
@@ -255,6 +392,7 @@ export function CafeRegisterClient({
                           </span>
                         ) : null}
                       </td>
+
                       <td className="px-3 py-2">
                         <select
                           value={r.payment ?? ""}
@@ -272,6 +410,7 @@ export function CafeRegisterClient({
                           <option value="UPI_QR">Online</option>
                         </select>
                       </td>
+
                       <td className="px-3 py-2 text-right">
                         <button
                           onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}
@@ -347,32 +486,40 @@ export function CafeRegisterClient({
       {/* ── What it has learned ──────────────────────────────────── */}
       <section className="space-y-3">
         <h2 className="text-lg font-semibold text-white">
-          Shorthand it knows <span className="text-zinc-500">({aliases.length})</span>
+          Handwriting it knows <span className="text-zinc-500">({samples.length})</span>
         </h2>
         <p className="max-w-3xl text-sm text-zinc-400">
-          Every row you approve teaches the shorthand on that line. Nothing here
-          was configured by hand — it is what the register has actually been
-          written as. Remove one and the next page will ask about it again.
+          Every row you approve stores that cell against the item you chose, and
+          the next page is read by comparing against these. Nothing was
+          configured by hand — this is what the register has actually been
+          written as. Remove one that is wrong and the reader stops learning
+          from the mistake.
         </p>
-        {aliases.length === 0 ? (
+        {samples.length === 0 ? (
           <p className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-6 text-sm text-zinc-500">
             Nothing learned yet. Upload a page and approve it.
           </p>
         ) : (
           <ul className="flex flex-wrap gap-2">
-            {aliases.map((a) => (
+            {samples.map((s) => (
               <li
-                key={a.id}
-                className="inline-flex items-center gap-2 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm"
+                key={s.id}
+                className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm"
               >
-                <span className="font-mono text-xs text-white">{a.term}</span>
+                {s.crop ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={s.crop}
+                    alt=""
+                    className="h-7 max-w-[140px] rounded border border-zinc-800 bg-white object-contain"
+                  />
+                ) : null}
                 <span className="text-zinc-600">→</span>
-                <span className="text-emerald-300">{a.itemName}</span>
-                <span className="text-[10px] text-zinc-600">×{a.seenCount}</span>
+                <span className="text-emerald-300">{s.itemName}</span>
                 <button
                   onClick={() =>
                     startTransition(async () => {
-                      await deleteCafeAlias(a.id);
+                      await deleteCellSample(s.id);
                       router.refresh();
                     })
                   }
@@ -390,11 +537,101 @@ export function CafeRegisterClient({
   );
 }
 
-function SourceTag({ source }: { source: ReviewRow["matchSource"] }) {
+/**
+ * The page with the detected grid drawn over it.
+ *
+ * This is the real check on a classical segmenter, and the reason the
+ * reader returns a grid even when it is poor. Segmentation does not
+ * degrade gracefully — a page shot at an angle produces cells that
+ * straddle two columns and read a price as an item — and no confidence
+ * number catches that honestly. A human seeing the Price rule drawn
+ * through the middle of the Item column catches it instantly.
+ */
+function GridOverlay({
+  png,
+  overlay,
+}: {
+  png: string;
+  overlay: ExtractResult["overlay"];
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="text-xs font-medium text-zinc-400 underline hover:text-zinc-200"
+      >
+        {open ? "Hide" : "Check"} the columns it found
+      </button>
+      {open ? (
+        <>
+          <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
+            Green lines are the column rules it detected; the labels are what it
+            thinks each column holds. If they do not line up with the page,
+            re-shoot it straighter — the rows below will be wrong.
+          </p>
+          <div className="relative mt-2 inline-block max-w-full overflow-hidden rounded-lg border border-zinc-800">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={png} alt="the page as the reader straightened it" className="block max-w-full" />
+            {overlay ? (
+              <svg
+                viewBox={`0 0 ${overlay.width} ${overlay.height}`}
+                preserveAspectRatio="none"
+                className="pointer-events-none absolute inset-0 h-full w-full"
+              >
+                {overlay.columnRules.map((x, i) => (
+                  <line
+                    key={`c${i}`}
+                    x1={x}
+                    y1={0}
+                    x2={x}
+                    y2={overlay.height}
+                    stroke="rgb(16 185 129)"
+                    strokeWidth={2}
+                    opacity={0.75}
+                  />
+                ))}
+                {overlay.rows.map((r, i) => (
+                  <rect
+                    key={`r${i}`}
+                    x={overlay.columnRules[0]}
+                    y={r.y}
+                    width={
+                      overlay.columnRules[overlay.columnRules.length - 1] -
+                      overlay.columnRules[0]
+                    }
+                    height={r.height}
+                    fill="rgb(56 189 248)"
+                    opacity={i % 2 === 0 ? 0.1 : 0.05}
+                  />
+                ))}
+              </svg>
+            ) : null}
+          </div>
+          {overlay ? (
+            <p className="mt-1 text-[11px] text-zinc-500">
+              Columns, left to right: {overlay.roles.join(" · ")}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function SourceTag({
+  source,
+  confidence,
+}: {
+  source: ReviewRow["source"];
+  confidence: number;
+}) {
   const map = {
-    alias: ["you taught this", "border-emerald-500/40 text-emerald-300"],
-    exact: ["menu name", "border-zinc-700 text-zinc-400"],
-    fuzzy: ["close spelling — check", "border-amber-500/40 text-amber-300"],
+    "price-only": ["price settles it", "border-emerald-500/40 text-emerald-300"],
+    learned: [
+      `recognised${confidence ? ` · ${Math.round(confidence * 100)}%` : ""}`,
+      "border-sky-500/40 text-sky-300",
+    ],
     none: ["not recognised", "border-amber-500/60 text-amber-200"],
   } as const;
   const [label, cls] = map[source];
@@ -406,14 +643,15 @@ function SourceTag({ source }: { source: ReviewRow["matchSource"] }) {
 /**
  * Downscale in the browser before sending.
  *
- * A modern phone photo is several megabytes, and the provider caps a
- * request at 20MB — but the real reason is cost and latency: the model
- * charges a flat token price per image and reads a 1600px page as well
- * as a 4000px one.
+ * A modern phone photo is several megabytes and a server action has a
+ * body limit, but the real reason is the reader's own cost: the
+ * thresholding pass builds an integral image, so time grows with the
+ * square of the width. The server works at 1400px and gains nothing
+ * from being handed 4000.
  */
 async function shrinkToDataUrl(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
-  const maxSide = 1600;
+  const maxSide = 1800;
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const w = Math.round(bitmap.width * scale);
   const h = Math.round(bitmap.height * scale);
@@ -423,9 +661,10 @@ async function shrinkToDataUrl(file: File): Promise<string> {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Couldn't process that image.");
   ctx.drawImage(bitmap, 0, 0, w, h);
-  // JPEG at 0.85: handwriting survives it, and PNG would triple the size
-  // for no legibility a model can use.
-  return canvas.toDataURL("image/jpeg", 0.85);
+  // JPEG at 0.9 rather than 0.85: the reader thresholds against a local
+  // mean, and JPEG ringing around a pen stroke is exactly the kind of
+  // noise that costs it. The extra bytes are cheaper than a misread row.
+  return canvas.toDataURL("image/jpeg", 0.9);
 }
 
 /** "Tue, 10 Nov 2026" — the chosen day as an admin in Mathura reads it. */

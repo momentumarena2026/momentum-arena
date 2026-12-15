@@ -1,6 +1,6 @@
 import {
   getCafeMenuOptions,
-  listCafeAliases,
+  listCellSamples,
 } from "@/actions/admin-cafe-register";
 import { CafeRegisterClient } from "./register-client";
 
@@ -14,14 +14,19 @@ export const dynamic = "force-dynamic";
  * takings go missing. This reads the page and hands back a table to check.
  *
  * It reads; it does not decide. Every row is editable, every row says how
- * it was matched, and no order exists until a human presses the button —
+ * it was arrived at, and no order exists until a human presses the button —
  * because these lines are real money against real tills, and the value
  * here is saving the typing, not skipping the checking.
+ *
+ * The reader is entirely in-house: no model, no API, nothing leaves the
+ * server. See lib/cafe-register/candidates.ts for why the price column
+ * rather than the handwriting is what identifies an item on this menu,
+ * and lib/cafe-register/signature.ts for how it learns.
  */
 export default async function AdminCafeRegisterPage() {
-  const [menu, aliases] = await Promise.all([
+  const [menu, samples] = await Promise.all([
     getCafeMenuOptions(),
-    listCafeAliases(),
+    listCellSamples("ITEM"),
   ]);
 
   return (
@@ -30,13 +35,13 @@ export default async function AdminCafeRegisterPage() {
         <h1 className="text-2xl font-bold text-white">Register → Orders</h1>
         <p className="mt-1 max-w-3xl text-zinc-400">
           Photograph a page of the daily cafe register and it comes back as a
-          table you can check and correct. Whatever you correct, it remembers —
-          so the shorthand your staff actually write gets understood without
-          being configured.
+          table you can check and correct. Type the price and the item list
+          narrows to what costs that much; whatever you confirm becomes an
+          example the next page is read against.
         </p>
       </div>
 
-      <CafeRegisterClient menu={menu} aliases={aliases} />
+      <CafeRegisterClient menu={menu} samples={samples} />
     </div>
   );
 }

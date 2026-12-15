@@ -1,0 +1,292 @@
+/**
+ * One implementation of "read a page and log the upload", for both the
+ * web review screen and the phone.
+ *
+ * It lives here rather than in the server action because the two callers
+ * authenticate differently — a cookie session on the web, a bearer token
+ * on mobile — and the shared part starts AFTER that check. Putting it in
+ * the `"use server"` file would mean either duplicating it (the previous
+ * arrangement, and exactly the drift hazard this repo keeps parity tests
+ * for) or exporting a function that takes an admin id, which in a
+ * `"use server"` file is a public endpoint that accepts whose authority
+ * to act under. That is not a shortcut worth taking.
+ *
+ * So: each surface proves who the caller is, then hands the id here.
+ */
+
+import { db } from "@/lib/db";
+import { readRegisterPage, type ReadRow } from "./read";
+import {
+  deserializeSignature,
+  serializeSignature,
+  SIGNATURE_VERSION,
+  type LabelledSample,
+} from "./signature";
+import { priceMismatch, type MenuItem } from "./match";
+
+export interface ReviewRow {
+  /** Position on the page. The key the confirm step uses to find this
+   *  row's stored descriptors again. */
+  index: number;
+  cafeItemId: string | null;
+  itemName: string | null;
+  /** How the item was arrived at, for the badge on the row. */
+  source: "price-only" | "learned" | "none";
+  confidence: number;
+  /** The items this row's price allows. The dropdown's contents. */
+  candidates: MenuItem[];
+  qty: number;
+  writtenPrice: number | null;
+  /** Whether the written figure was read as a line total or a unit price. */
+  priceReading: "line-total" | "unit" | "unknown";
+  payment: "CASH" | "UPI_QR" | null;
+  priceWarning: { expected: number; written: number } | null;
+  /** PNG of the handwritten item cell, shown beside the dropdown so the
+   *  admin checks the writing rather than trusting a transcription. */
+  itemCrop: string | null;
+}
+
+export interface ExtractResult {
+  uploadId: string | null;
+  rows: ReviewRow[];
+  error: string | null;
+  /** Rows resolved with no help — the number that should climb. */
+  autoMatched: number;
+  latencyMs: number;
+  /** The deskewed page and the grid found on it, for the overlay. A
+   *  human glancing at the drawn columns is the only check that
+   *  reliably catches a mis-segmented photograph. */
+  pagePng: string | null;
+  overlay: {
+    columnRules: number[];
+    rows: { y: number; height: number }[];
+    roles: string[];
+    width: number;
+    height: number;
+  } | null;
+  /** How many labelled cells the matcher had to work with. Makes the
+   *  cold start legible instead of looking like a broken feature. */
+  taught: { items: number; prices: number; quantities: number };
+}
+
+/** What is kept server-side between extract and confirm. The client
+ *  never carries descriptors back: it returns a row index and a
+ *  decision, and the server pairs that with what it measured itself. */
+export type StoredCell = {
+  index: number;
+  item: string | null;
+  price: string | null;
+  qty: string | null;
+  crop: string | null;
+};
+
+export async function loadSamples(): Promise<{
+  items: LabelledSample[];
+  prices: LabelledSample[];
+  quantities: LabelledSample[];
+}> {
+  const rows = await db.cafeCellSample.findMany({
+    where: { version: SIGNATURE_VERSION },
+    select: { kind: true, label: true, signature: true },
+    // A cap, because this is loaded on every upload and the set only
+    // grows. Newest first so recent handwriting wins if the staff
+    // change — the oldest samples are the least like today's page.
+    orderBy: { createdAt: "desc" },
+    take: 4000,
+  });
+  const out = {
+    items: [] as LabelledSample[],
+    prices: [] as LabelledSample[],
+    quantities: [] as LabelledSample[],
+  };
+  for (const r of rows) {
+    const signature = deserializeSignature(r.signature);
+    if (!signature) continue;
+    const sample = { label: r.label, signature };
+    if (r.kind === "ITEM") out.items.push(sample);
+    else if (r.kind === "PRICE") out.prices.push(sample);
+    else if (r.kind === "QTY") out.quantities.push(sample);
+  }
+  return out;
+}
+
+export function storedCells(rows: ReadRow[]): StoredCell[] {
+  return rows.map((r) => ({
+    index: r.index,
+    item: r.itemSignature ? serializeSignature(r.itemSignature) : null,
+    // The price cell matters MOST, not least. It is what narrows every
+    // row to a handful of items, so if it never learns the matcher
+    // faces the whole menu on every line forever and the cold start
+    // never ends. It is also the easiest column to teach, because the
+    // admin types the figure rather than picking it from a list.
+    price: r.priceSignature ? serializeSignature(r.priceSignature) : null,
+    qty: r.qtySignature ? serializeSignature(r.qtySignature) : null,
+    crop: r.itemCrop,
+  }));
+}
+
+/**
+ * Read a photographed page, narrow each row to its candidates, and log
+ * the upload. Creates nothing — a human still approves every row.
+ *
+ * `adminId` is whoever the CALLER has already authenticated. Nothing
+ * here re-checks that, which is why this file is not reachable from a
+ * browser.
+ */
+export async function extractRegisterPage(
+  imageDataUrl: string,
+  adminId: string,
+): Promise<ExtractResult> {
+  const [menu, samples] = await Promise.all([
+    db.cafeItem.findMany({
+      where: { isAvailable: true },
+      select: { id: true, name: true, price: true },
+      orderBy: { name: "asc" },
+    }),
+    loadSamples(),
+  ]);
+  const byId = new Map(menu.map((m) => [m.id, m]));
+
+  const read = await readRegisterPage(imageDataUrl, {
+    menu,
+    itemSamples: samples.items,
+    priceSamples: samples.prices,
+    qtySamples: samples.quantities,
+  });
+
+  const rows: ReviewRow[] = read.rows.map((r) => {
+    const item = r.cafeItemId ? (byId.get(r.cafeItemId) ?? null) : null;
+    return {
+      index: r.index,
+      cafeItemId: r.cafeItemId,
+      itemName: item?.name ?? null,
+      source: !r.cafeItemId ? "none" : r.candidates.length === 1 ? "price-only" : "learned",
+      confidence: r.confidence,
+      candidates: r.candidates,
+      qty: r.qty,
+      writtenPrice: r.writtenPrice,
+      priceReading: r.priceReading,
+      payment: r.payment,
+      priceWarning: priceMismatch(r.writtenPrice, r.qty, item),
+      itemCrop: r.itemCrop,
+    };
+  });
+
+  const autoMatched = rows.filter((r) => r.cafeItemId != null).length;
+
+  // Logged before anything is created, so a page that was read and then
+  // abandoned is still visible — those are the ones worth looking at.
+  // The descriptors ride along in rawResult, which is how the confirm
+  // step learns without the client ever handling them.
+  const upload = await db.cafeRegisterUpload
+    .create({
+      data: {
+        // The photograph itself is still not stored: it is a page of a
+        // paper book that stays in the cafe. Only single-cell crops are
+        // kept, and only on confirm — see CafeCellSample's own note.
+        imageUrl: "",
+        rawResult: { cells: storedCells(read.rows) } as never,
+        rowCount: rows.length,
+        autoMatchedCount: autoMatched,
+        uploadedByAdminId: adminId,
+        error: read.warning,
+        latencyMs: read.latencyMs,
+      },
+      select: { id: true },
+    })
+    .catch(() => null);
+
+  return {
+    uploadId: upload?.id ?? null,
+    rows,
+    error: read.warning,
+    autoMatched,
+    latencyMs: read.latencyMs,
+    pagePng: read.pagePng,
+    overlay: read.grid.columnRules.length
+      ? {
+          columnRules: read.grid.columnRules,
+          rows: read.grid.rows.map((r) => ({ y: r.y, height: r.height })),
+          roles: read.roles,
+          width: read.grid.bounds.x + read.grid.bounds.width,
+          height: read.grid.bounds.y + read.grid.bounds.height,
+        }
+      : null,
+    taught: {
+      items: samples.items.length,
+      prices: samples.prices.length,
+      quantities: samples.quantities.length,
+    },
+  };
+}
+
+/**
+ * Store each approved cell against what the human said it was.
+ *
+ * Every row teaches, not just the corrected ones: a row the price
+ * happened to settle on its own is still a free, correctly-labelled
+ * example of that handwriting, and it is the one that makes the NEXT
+ * crowded-price row readable. Refusing to learn from easy rows is why
+ * the cold start would otherwise never end.
+ *
+ * Descriptors come from what the server measured during extract, read
+ * back out of the upload row. The client is never trusted with them.
+ */
+export async function learnFromPage(
+  uploadId: string | null,
+  rows: { index: number; cafeItemId: string; qty: number; writtenPrice: number | null }[],
+  adminId: string,
+): Promise<number> {
+  if (!uploadId || rows.length === 0) return 0;
+
+  const upload = await db.cafeRegisterUpload
+    .findUnique({ where: { id: uploadId }, select: { rawResult: true } })
+    .catch(() => null);
+  const cells = (upload?.rawResult as { cells?: StoredCell[] } | null)?.cells;
+  if (!Array.isArray(cells)) return 0;
+
+  const byIndex = new Map(cells.map((c) => [c.index, c]));
+  let learned = 0;
+
+  const store = async (
+    kind: "ITEM" | "PRICE" | "QTY",
+    label: string,
+    serialized: string | null,
+    crop: string | null,
+  ) => {
+    if (!serialized) return;
+    const signature = deserializeSignature(serialized);
+    if (!signature) return;
+    try {
+      await db.cafeCellSample.create({
+        data: {
+          kind,
+          label,
+          version: signature.version,
+          signature: serialized,
+          crop,
+          uploadId,
+          createdBy: adminId,
+        },
+      });
+      learned++;
+    } catch {
+      // One unstored sample must not lose the orders already made.
+    }
+  };
+
+  for (const row of rows) {
+    const cell = byIndex.get(row.index);
+    if (!cell) continue;
+    // The crop is kept only for the item cell. A price or a quantity is
+    // a number the admin typed; there is nothing to audit by eye later,
+    // and storing a picture of every digit would grow without buying
+    // anything. The descriptor is enough to match against.
+    await store("ITEM", row.cafeItemId, cell.item, cell.crop);
+    if (row.writtenPrice != null && Number.isFinite(row.writtenPrice)) {
+      await store("PRICE", String(row.writtenPrice), cell.price, null);
+    }
+    await store("QTY", String(row.qty), cell.qty, null);
+  }
+  return learned;
+}
