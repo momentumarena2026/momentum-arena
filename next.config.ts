@@ -122,6 +122,32 @@ const nextConfig: NextConfig = {
     "/api/admin/promo-banners/upload": SHARP_NATIVE,
     "/api/tournaments/logo-upload": SHARP_NATIVE,
     "/api/cafe-menu-pdf": SHARP_NATIVE,
+    // Found missing on 2026-12-15 while fixing the register reader: both
+    // team-logo routes import sharp and neither was ever listed, so they
+    // have been failing the same invisible way as the original incident.
+    "/api/admin/tournaments/team-logo-upload": SHARP_NATIVE,
+    "/api/mobile/admin/tournaments/team-logo-upload": SHARP_NATIVE,
+    // The in-house register reader. The PAGE route is listed, not an api
+    // path, because the web side reaches sharp through a server action and
+    // a server action is bundled into its page's function. The route group
+    // "(admin)" is not part of the URL, so the key has no parentheses.
+    "/admin/cafe-register": SHARP_NATIVE,
+    "/api/mobile/admin/cafe-register": SHARP_NATIVE,
+  },
+  experimental: {
+    serverActions: {
+      /**
+       * A photographed register page is bigger than Next's 1 MB default.
+       * The browser already downscales to 1800px before sending, which
+       * lands around 0.4–1.2 MB — right on the limit, so some phones
+       * would work and others would fail with no pattern.
+       *
+       * Raised rather than compressed harder on the client: the reader
+       * thresholds against a local mean, and JPEG ringing around a pen
+       * stroke is exactly the noise that costs it a row.
+       */
+      bodySizeLimit: "6mb",
+    },
   },
   images: {
     remotePatterns: [
