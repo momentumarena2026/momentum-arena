@@ -346,7 +346,7 @@ model User {
   ///
   /// Opt-OUT rather than opt-in so the flag defaults to the behaviour the
   /// venue expects, and a null column on an existing row means "in".
-  offersOptOut   Boolean         @default(false)
+  offersOptOut   Boolean                  @default(false)
   dailyPushSends DailyPushSend[]
   regDriveSends  TournamentRegDriveSend[]
 
@@ -1244,9 +1244,9 @@ model BookingSettlement {
   /// Rupees actually collected in this instalment = cashAmount + upiAmount.
   /// A goodwill cut is NOT money and is excluded here, exactly as it is
   /// excluded from Payment.amount.
-  amount     Int
-  cashAmount Int @default(0)
-  upiAmount  Int @default(0)
+  amount         Int
+  cashAmount     Int @default(0)
+  upiAmount      Int @default(0)
   /// Goodwill cut the floor gave on this instalment. Recorded because it
   /// explains why the balance closed, never counted as collected.
   discountAmount Int @default(0)
@@ -1319,23 +1319,23 @@ enum CafeItemCategory {
 }
 
 model CafeItem {
-  id          String           @id @default(cuid())
-  name        String
-  description String?
-  category    CafeItemCategory
+  id                String           @id @default(cuid())
+  name              String
+  description       String?
+  category          CafeItemCategory
   // Selling price, in RUPEES (with optional decimal — e.g. 99.50).
   // Stored as Float so menu pricing can be sub-rupee accurate;
   // payment-gateway boundaries (Razorpay / PhonePe) multiply by
   // 100 to convert to paise on the wire. `formatPrice(price)`
   // renders directly without a /100 divide.
-  price       Float
+  price             Float
   // Cost price (rupees, optional decimal). What it costs the
   // venue to source/prepare the item; subtracting this from
   // `price` gives the margin per unit, which the cafe-revenue
   // reports use to compute profit. Nullable so existing rows
   // aren't forced to backfill — the reporting path falls back
   // to "unknown margin" when null.
-  costPrice   Float?
+  costPrice         Float?
   // Optional stock count. NULL means the item is unlimited /
   // kitchen-prepared (cooked-to-order — sandwiches, hot meals
   // etc. never run out unless raw ingredients do, and ingredient
@@ -1345,10 +1345,10 @@ model CafeItem {
   // negative. Floor staff resets / restocks this whenever they
   // physically procure goods (drinks, ice-cream, packaged
   // snacks).
-  quantity    Int?
-  image       String?
-  isVeg       Boolean          @default(true)
-  isAvailable Boolean          @default(true)
+  quantity          Int?
+  image             String?
+  isVeg             Boolean          @default(true)
+  isAvailable       Boolean          @default(true)
   // Storefront listing, deliberately SEPARATE from `isAvailable`.
   //
   //   isAvailable       = "we sell this at all" (false is also how
@@ -1373,9 +1373,9 @@ model CafeItem {
   //
   // Default true so every existing row keeps behaving exactly as it
   // did before the column existed.
-  isCustomerVisible Boolean      @default(true)
-  sortOrder   Int              @default(0)
-  tags        String[] // "Bestseller", "New", "Spicy", etc.
+  isCustomerVisible Boolean          @default(true)
+  sortOrder         Int              @default(0)
+  tags              String[] // "Bestseller", "New", "Spicy", etc.
 
   orderItems CafeOrderItem[]
   aliases    CafeItemAlias[]
@@ -3747,7 +3747,7 @@ model Tournament {
   /// no safer than one they never needed. It stops on its own: see
   /// lib/tournament-reg-drive.ts, which refuses once the tournament is
   /// full, registration closes, or the status moves on.
-  regDriveEnabled  Boolean @default(true)
+  regDriveEnabled Boolean   @default(true)
   /// IST hour it sends. Set it on the tournament's Campaign tab, beside
   /// the lines it sends — see actions/admin-tournament-campaign.ts.
   ///
@@ -3763,9 +3763,9 @@ model Tournament {
   /// Hours inside quiet hours are refused on save (driveSettingsRefusal)
   /// — an "on" drive that can never fire is the worst state, because it
   /// reports success and does nothing.
-  regDriveHourIST  Int     @default(19)
-  startDate  DateTime?
-  endDate    DateTime?
+  regDriveHourIST Int       @default(19)
+  startDate       DateTime?
+  endDate         DateTime?
 
   /// How long one pool/league match occupies a slot, in minutes. A
   /// 6-10am window therefore yields (4*60)/duration match slots. Only
@@ -4167,9 +4167,9 @@ model TournamentCampaignItem {
   ///
   /// fireMilestone() skips these, so a lifecycle transition cannot
   /// accidentally burn one.
-  recurring    Boolean    @default(false)
+  recurring Boolean @default(false)
   /// How many times a recurring item has gone out. One-shots leave it 0.
-  useCount     Int        @default(0)
+  useCount  Int     @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -5273,4 +5273,52 @@ model ChallengeEvent {
   @@index([createdAt])
   @@index([type, createdAt])
   @@index([challengeId])
+}
+
+/// One handwritten cell that a human has labelled, kept so the in-house
+/// reader can recognise the same handwriting next time.
+///
+/// This is the whole learning mechanism. There is no model file, no
+/// training job and no inference service: a confirmed row writes a row
+/// here, and the next upload compares against it by nearest neighbour.
+/// Forty menu items written by a handful of people is a small enough
+/// problem that five examples per item already beat a general-purpose
+/// reader — see lib/cafe-register/signature.ts for why that is, and why
+/// abstaining matters more here than accuracy.
+///
+/// Note on the photograph. CafeRegisterUpload deliberately stores no
+/// image, because the page is a paper book that stays in the cafe. That
+/// decision was revisited on purpose for THIS table and narrowed rather
+/// than reversed: a single cell's crop is stored, never the page, so
+/// what is retained is one handwritten token — no prices, no payment
+/// marks, no customer or booking data, nothing that reconstructs a
+/// day's trade. The crop is kept rather than only the descriptor so the
+/// set can be re-derived when the descriptor changes, which is the
+/// difference between a versioned algorithm and a one-way door.
+model CafeCellSample {
+  id        String   @id @default(cuid())
+  /// Which column it came from: ITEM, PRICE or QTY.
+  kind      String
+  /// What the human said it was: a CafeItem id for ITEM, the number as
+  /// text for PRICE and QTY. Not a foreign key — a sample outlives the
+  /// menu row it was taught against, and losing the handwriting because
+  /// an item was renamed or retired would be the wrong trade.
+  label     String
+  /// SIGNATURE_VERSION the descriptor was computed under. A reader on a
+  /// different version ignores these rather than comparing vectors that
+  /// no longer mean the same thing.
+  version   Int
+  /// Serialised descriptor; see serializeSignature.
+  signature String
+  /// PNG data URL of the cell itself, for re-deriving descriptors after
+  /// a version bump and for seeing what went wrong when a match is odd.
+  crop      String?
+  /// Which upload taught it, for undoing a page confirmed in error.
+  uploadId  String?
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@index([kind, version])
+  @@index([kind, label])
+  @@index([uploadId])
 }

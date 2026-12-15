@@ -1,0 +1,330 @@
+/**
+ * The in-house register reader: a photograph in, draft rows out.
+ *
+ * This is the only file here that touches sharp. Everything it calls —
+ * raster, grid, signature, candidates — is pure and tested against
+ * drawn images, so a bug is either in a tested rule or in this thin
+ * layer, never in some untestable middle.
+ *
+ * Replaces the Groq round trip that used to do this. The reasons are in
+ * `candidates.ts`: on this menu the price is the only column that can
+ * settle which item a line is, because four item names exist at more
+ * than one price and a reader of handwriting — however good — cannot
+ * tell those apart. A model was being asked the one question the page
+ * cannot answer, while the question it CAN answer went to a cross-check.
+ */
+
+import {
+  binarize,
+  cropGray,
+  cropBinary,
+  hasMark,
+  type Gray,
+  type Rect,
+} from "./raster";
+import {
+  findColumnRules,
+  findRows,
+  estimateSkew,
+  rotateGray,
+  rowCells,
+  type Grid,
+} from "./grid";
+import { computeSignature, classify, type LabelledSample, type Signature } from "./signature";
+import {
+  candidatesForLine,
+  snapPrice,
+  writtenPriceLabels,
+  type MenuItem,
+  type PriceReading,
+} from "./candidates";
+
+/**
+ * Working width. Big enough that a digit survives thresholding, small
+ * enough that the whole pass stays well inside a serverless function's
+ * patience — the cost here is quadratic in width through the integral
+ * image and the skew search, so this number matters more than it looks.
+ */
+const WORK_WIDTH = 1400;
+
+export type ColumnRole = "item" | "qty" | "price" | "time" | "online" | "cash" | "unknown";
+
+export type ReadCell = {
+  role: ColumnRole;
+  rect: Rect;
+};
+
+export type ReadRow = {
+  index: number;
+  rect: Rect;
+  cells: ReadCell[];
+  /** Quantity, defaulting to 1 — which is what an unmarked Qty column
+   *  means on this register, not "unknown". */
+  qty: number;
+  qtyConfident: boolean;
+  writtenPrice: number | null;
+  priceConfident: boolean;
+  priceReading: PriceReading;
+  payment: "CASH" | "UPI_QR" | null;
+  /** Items the price allows. Empty when the price could not be read. */
+  candidates: MenuItem[];
+  /** The matcher's pick from those candidates, or null to ask. */
+  cafeItemId: string | null;
+  confidence: number;
+  /** Stored on confirm, so the next page reads better. All three are
+   *  kept, not just the item: the price column is what narrows every
+   *  row, so a price reader that never learns leaves the matcher with
+   *  the whole menu forever and the design never leaves its cold
+   *  start. The admin types the price and quantity on the review
+   *  screen, which makes them better ground truth than the item — they
+   *  are typed values, not a pick from a shortlist. */
+  itemSignature: Signature | null;
+  priceSignature: Signature | null;
+  qtySignature: Signature | null;
+  /** PNG data URL of the item cell, shown beside the dropdown. */
+  itemCrop: string | null;
+};
+
+export type ReadResult = {
+  rows: ReadRow[];
+  grid: Grid;
+  /** Roles as assigned, so the overlay can label the columns. */
+  roles: ColumnRole[];
+  warning: string | null;
+  latencyMs: number;
+  /** A PNG of the deskewed page, for drawing the overlay on. */
+  pagePng: string | null;
+};
+
+/**
+ * Which column is which.
+ *
+ * Assigned by count, from the right. The tick columns are always the
+ * last two and the Item column is always the first; what varies between
+ * pages is whether a Time column was ruled at all. Anchoring from the
+ * right rather than the left means a missing Time column shifts
+ * nothing — anchoring from the left would silently slide Price into the
+ * Time role and read a booking hour as money.
+ */
+export function assignRoles(columnCount: number): ColumnRole[] {
+  switch (columnCount) {
+    case 6:
+      return ["item", "qty", "price", "time", "online", "cash"];
+    case 5:
+      return ["item", "qty", "price", "online", "cash"];
+    case 4:
+      return ["item", "qty", "price", "unknown"];
+    case 3:
+      return ["item", "qty", "price"];
+    default: {
+      const roles = new Array<ColumnRole>(Math.max(0, columnCount)).fill("unknown");
+      if (columnCount > 0) roles[0] = "item";
+      if (columnCount >= 2) roles[columnCount - 1] = "cash";
+      if (columnCount >= 3) roles[columnCount - 2] = "online";
+      return roles;
+    }
+  }
+}
+
+export type ReadOptions = {
+  menu: MenuItem[];
+  /** Confirmed item cells, keyed by cafeItemId. */
+  itemSamples: LabelledSample[];
+  /** Confirmed price cells, keyed by the price as a string. */
+  priceSamples: LabelledSample[];
+  /** Confirmed qty cells, keyed by the quantity as a string. */
+  qtySamples: LabelledSample[];
+};
+
+/**
+ * Read a photographed page.
+ *
+ * Never throws for a bad photograph: a page it cannot segment comes
+ * back with no rows and a warning, because the screen still has to show
+ * the admin what it saw and let them re-shoot.
+ */
+export async function readRegisterPage(
+  imageDataUrl: string,
+  opts: ReadOptions,
+): Promise<ReadResult> {
+  const started = Date.now();
+  const empty = (warning: string): ReadResult => ({
+    rows: [],
+    grid: { columnRules: [], rows: [], bounds: { x: 0, y: 0, width: 0, height: 0 }, skewDegrees: 0, warning },
+    roles: [],
+    warning,
+    latencyMs: Date.now() - started,
+    pagePng: null,
+  });
+
+  const base64 = imageDataUrl.includes(",") ? imageDataUrl.split(",")[1] : imageDataUrl;
+  if (!base64) return empty("No image was received.");
+
+  let gray: Gray;
+  type SharpFn = (typeof import("sharp"))["default"];
+  let sharpFn: SharpFn;
+  try {
+    sharpFn = (await import("sharp")).default;
+    const { data, info } = await sharpFn(Buffer.from(base64, "base64"))
+      // EXIF orientation first. A phone photograph is very often stored
+      // sideways with a rotation flag, and every geometric rule below
+      // assumes the rules run down the page — without this the column
+      // detector looks for verticals in an image that is on its side
+      // and finds nothing at all.
+      .rotate()
+      .greyscale()
+      .resize({ width: WORK_WIDTH, withoutEnlargement: true })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    gray = { data: new Uint8Array(data), width: info.width, height: info.height };
+  } catch {
+    return empty("That file could not be opened as an image.");
+  }
+
+  // Geometry, on the straightened page.
+  const probe = binarize(gray);
+  const skew = estimateSkew(probe);
+  const straight = rotateGray(gray, skew);
+  const bin = binarize(straight);
+  const columnRules = findColumnRules(bin);
+
+  if (columnRules.length < 3) {
+    const r = empty(
+      "Couldn't find the ruled columns. Shoot the page flat and filling the frame, with the pen lines visible.",
+    );
+    r.pagePng = await toPng(sharpFn, straight);
+    return r;
+  }
+
+  const rowRects = findRows(bin, columnRules);
+  const roles = assignRoles(columnRules.length - 1);
+  const grid: Grid = {
+    columnRules,
+    rows: rowRects,
+    bounds: {
+      x: columnRules[0],
+      y: rowRects.length ? rowRects[0].y : 0,
+      width: columnRules[columnRules.length - 1] - columnRules[0],
+      height: rowRects.length
+        ? rowRects[rowRects.length - 1].y + rowRects[rowRects.length - 1].height - rowRects[0].y
+        : bin.height,
+    },
+    skewDegrees: skew,
+    warning: rowRects.length ? null : "Found the columns but no written rows.",
+  };
+
+  const priceLabels = new Set(writtenPriceLabels(opts.menu).map((p) => String(p)));
+  const rows: ReadRow[] = [];
+
+  for (let i = 0; i < rowRects.length; i++) {
+    const rect = rowRects[i];
+    const cellRects = rowCells(grid, rect);
+    const cells: ReadCell[] = cellRects.map((r, idx) => ({
+      role: roles[idx] ?? "unknown",
+      rect: r,
+    }));
+    const find = (role: ColumnRole) => cells.find((c) => c.role === role)?.rect ?? null;
+
+    // Quantity. An empty Qty cell means one, not unknown — that is how
+    // the book is written, and treating blank as unknown would flag
+    // most of the page for review over nothing.
+    const qtyRect = find("qty");
+    const qtySig = qtyRect ? computeSignature(cropBinary(bin, qtyRect)) : null;
+    const qtyGuess = qtySig ? classify(qtySig, opts.qtySamples) : null;
+    const qty = qtySig ? Number(qtyGuess?.label ?? NaN) : 1;
+    const qtyOk = !qtySig || Number.isFinite(qty);
+
+    // Price, against the prices the menu can actually produce.
+    const priceRect = find("price");
+    const priceSig = priceRect ? computeSignature(cropBinary(bin, priceRect)) : null;
+    const priceGuess = priceSig
+      ? classify(priceSig, opts.priceSamples, { allowedLabels: priceLabels })
+      : null;
+    const rawPrice = priceGuess?.label ? Number(priceGuess.label) : null;
+    const writtenPrice = snapPrice(opts.menu, rawPrice);
+
+    const effectiveQty = qtyOk && Number.isFinite(qty) && qty > 0 ? Math.round(qty) : 1;
+    const priced = candidatesForLine(opts.menu, writtenPrice, effectiveQty);
+
+    // Payment, from ink alone. No learning needed and none wanted: a
+    // tick is a tick.
+    const onlineRect = find("online");
+    const cashRect = find("cash");
+    const online = onlineRect ? hasMark(bin, onlineRect) : false;
+    const cash = cashRect ? hasMark(bin, cashRect) : false;
+    // Both ticked is a contradiction, not a sum. Refuse and let the
+    // admin read their own handwriting rather than charge one of them.
+    const payment = online && cash ? null : online ? "UPI_QR" : cash ? "CASH" : null;
+
+    // The item, chosen from what the price allows.
+    const itemRect = find("item");
+    const itemSig = itemRect ? computeSignature(cropBinary(bin, itemRect)) : null;
+    const itemGuess =
+      itemSig && priced.ids.size
+        ? classify(itemSig, opts.itemSamples, { allowedLabels: priced.ids })
+        : itemSig
+          ? classify(itemSig, opts.itemSamples)
+          : null;
+
+    // A price that leaves exactly one possibility settles the row on
+    // its own — there is nothing for the matcher to add, and nothing it
+    // could disagree with that would be right.
+    const onlyOption = priced.items.length === 1 ? priced.items[0].id : null;
+
+    rows.push({
+      index: i,
+      rect,
+      cells,
+      qty: effectiveQty,
+      qtyConfident: qtyOk,
+      writtenPrice,
+      priceConfident: writtenPrice != null,
+      priceReading: priced.reading,
+      payment,
+      candidates: priced.items,
+      cafeItemId: onlyOption ?? itemGuess?.label ?? null,
+      confidence: onlyOption ? 1 : (itemGuess?.confidence ?? 0),
+      itemSignature: itemSig,
+      priceSignature: priceSig,
+      qtySignature: qtySig,
+      itemCrop: itemRect ? await toPng(sharpFn, cropGray(straight, padded(itemRect, straight))) : null,
+    });
+  }
+
+  return {
+    rows,
+    grid,
+    roles,
+    warning: grid.warning,
+    latencyMs: Date.now() - started,
+    pagePng: await toPng(sharpFn, straight),
+  };
+}
+
+/** A couple of pixels of margin, so the crop shown to the admin does not
+ *  shave the tops off letters that sat against the rule. */
+function padded(rect: Rect, img: Gray): Rect {
+  const pad = 3;
+  const x = Math.max(0, rect.x - pad);
+  const y = Math.max(0, rect.y - pad);
+  return {
+    x,
+    y,
+    width: Math.min(img.width - x, rect.width + pad * 2),
+    height: Math.min(img.height - y, rect.height + pad * 2),
+  };
+}
+
+async function toPng(sharpFn: (typeof import("sharp"))["default"], img: Gray): Promise<string | null> {
+  if (img.width <= 0 || img.height <= 0) return null;
+  try {
+    const png = await sharpFn(Buffer.from(img.data), {
+      raw: { width: img.width, height: img.height, channels: 1 },
+    })
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+    return `data:image/png;base64,${png.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -30,10 +31,16 @@ import {
  * paper book on the counter and the camera is already in the room. The
  * web version exists for someone at a desk with a scan.
  *
- * The review step is the feature, not an obstacle. Transcription saves
- * the typing; the checking is not optional, because these rows become
- * real orders against real tills and a misread digit is money that will
- * not reconcile.
+ * The review step is the feature, not an obstacle. The reader saves the
+ * typing; the checking is not optional, because these rows become real
+ * orders against real tills and a misread digit is money that will not
+ * reconcile.
+ *
+ * The item column is never transcribed — the reader matches the cell's
+ * shape against cells already labelled, and the price decides which
+ * items are even possible. So each row shows the cropped handwriting
+ * and a price field, and the item list is narrowed to what costs that
+ * much. See src/lib/admin-cafe-register.ts.
  */
 export function AdminCafeRegisterScreen() {
   const [busy, setBusy] = useState(false);
@@ -130,10 +137,11 @@ export function AdminCafeRegisterScreen() {
           .map((r, i) => ({ r, i }))
           .filter(({ r }) => r.cafeItemId && r.payment)
           .map(({ r, i }) => ({
-            rawItem: r.rawItem,
+            index: r.index,
             cafeItemId: r.cafeItemId as string,
             qty: r.qty,
             payment: r.payment as "CASH" | "UPI_QR",
+            writtenPrice: r.writtenPrice,
             corrected: !!corrected[i],
           })),
       });
@@ -202,19 +210,31 @@ export function AdminCafeRegisterScreen() {
               const incomplete = !r.cafeItemId || !r.payment;
               return (
                 <View
-                  key={`${r.rawItem}-${i}`}
+                  key={r.index}
                   style={[styles.row, incomplete && styles.rowIncomplete]}
                 >
                   <View style={styles.rowTop}>
                     <View style={styles.rowRaw}>
-                      {/* As written, kept verbatim — it is what the admin
-                          checks the reading against. */}
-                      <Text variant="small" weight="700">
-                        {r.rawItem}
-                      </Text>
+                      {/* The handwriting itself. Nothing transcribed it,
+                          so there is no reading to disagree with — the
+                          admin checks the strokes directly. */}
+                      {r.itemCrop ? (
+                        <Image
+                          source={{ uri: r.itemCrop }}
+                          style={styles.crop}
+                          resizeMode="contain"
+                          accessibilityLabel="the item as written on the page"
+                        />
+                      ) : (
+                        <Text variant="tiny" color={colors.zinc600}>
+                          blank
+                        </Text>
+                      )}
                       <Text variant="tiny" color={colors.zinc500}>
-                        {r.time ? `${r.time} · ` : ""}
-                        {SOURCE_LABEL[r.matchSource]}
+                        {SOURCE_LABEL[r.source]}
+                        {r.source === "learned" && r.confidence
+                          ? ` · ${Math.round(r.confidence * 100)}%`
+                          : ""}
                       </Text>
                     </View>
                     <Pressable
@@ -237,7 +257,11 @@ export function AdminCafeRegisterScreen() {
 
                   {picking === i ? (
                     <View style={styles.menuList}>
-                      {menu.map((m) => (
+                      {/* The price's candidates, not the whole menu.
+                          Falls back to everything when the price could
+                          not be read, which is the only time the full
+                          list is any use. */}
+                      {(r.candidates.length ? r.candidates : menu).map((m) => (
                         <Pressable
                           key={m.id}
                           onPress={() => {
@@ -256,6 +280,26 @@ export function AdminCafeRegisterScreen() {
                   ) : null}
 
                   <View style={styles.rowBottom}>
+                    {/* The price leads: four items on this menu share a
+                        name at different prices, so it is the only
+                        column that can say which was sold. Typing it
+                        narrows the picker above. */}
+                    <View style={styles.qtyBox}>
+                      <Text variant="tiny" color={colors.zinc500}>
+                        ₹
+                      </Text>
+                      <TextInput
+                        value={r.writtenPrice == null ? "" : String(r.writtenPrice)}
+                        placeholder="?"
+                        placeholderTextColor={colors.zinc600}
+                        onChangeText={(t) => {
+                          const v = t.trim();
+                          patch(i, { writtenPrice: v === "" ? null : Number(v) }, true);
+                        }}
+                        keyboardType="number-pad"
+                        style={styles.qtyInput}
+                      />
+                    </View>
                     <View style={styles.qtyBox}>
                       <Text variant="tiny" color={colors.zinc500}>
                         Qty
@@ -368,22 +412,26 @@ export function AdminCafeRegisterScreen() {
 
         {/* What it has been taught. Not configuration — this is what the
             register has actually been written as. */}
-        {setup.data?.aliases.length ? (
+        {setup.data?.samples.length ? (
           <View style={styles.learned}>
             <Text variant="bodyStrong">
-              Shorthand it knows ({setup.data.aliases.length})
+              Handwriting it knows ({setup.data.samples.length})
             </Text>
             <View style={styles.chips}>
-              {setup.data.aliases.slice(0, 30).map((a) => (
-                <View key={a.id} style={styles.chip}>
-                  <Text variant="tiny" color={colors.zinc300}>
-                    {a.term}
-                  </Text>
+              {setup.data.samples.slice(0, 30).map((t) => (
+                <View key={t.id} style={styles.chip}>
+                  {t.crop ? (
+                    <Image
+                      source={{ uri: t.crop }}
+                      style={styles.chipCrop}
+                      resizeMode="contain"
+                    />
+                  ) : null}
                   <Text variant="tiny" color={colors.zinc600}>
                     →
                   </Text>
                   <Text variant="tiny" color={colors.emerald400}>
-                    {a.itemName}
+                    {t.itemName}
                   </Text>
                 </View>
               ))}
@@ -395,12 +443,11 @@ export function AdminCafeRegisterScreen() {
   );
 }
 
-/** Why a row matched. A reviewer scanning twelve rows needs to know
- *  which ones actually deserve a second look. */
-const SOURCE_LABEL: Record<RegisterRow["matchSource"], string> = {
-  alias: "you taught this",
-  exact: "menu name",
-  fuzzy: "close spelling — check",
+/** How a row was arrived at. A reviewer scanning twelve rows needs to
+ *  know which ones actually deserve a second look. */
+const SOURCE_LABEL: Record<RegisterRow["source"], string> = {
+  "price-only": "price settles it",
+  learned: "recognised",
   none: "not recognised",
 };
 
@@ -408,6 +455,13 @@ const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 
 const styles = StyleSheet.create({
   scroll: { padding: spacing["4"], gap: 12, paddingBottom: 40 },
+  crop: {
+    width: 150,
+    height: 26,
+    backgroundColor: "#fff",
+    borderRadius: radius.sm,
+  },
+  chipCrop: { width: 90, height: 20, backgroundColor: "#fff", borderRadius: radius.sm },
   lede: { marginTop: -4 },
   pick: {
     flexDirection: "row",

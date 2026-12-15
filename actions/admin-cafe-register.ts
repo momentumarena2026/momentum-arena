@@ -3,15 +3,14 @@
 import { requireAdmin } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
-import { readRegisterImage } from "@/lib/cafe-register/vision";
 import {
-  matchItem,
-  normalizePayment,
-  normalizeTerm,
-  priceMismatch,
-  type Alias,
-  type MenuItem,
-} from "@/lib/cafe-register/match";
+  extractRegisterPage,
+  learnFromPage,
+  type ExtractResult,
+  type ReviewRow,
+} from "@/lib/cafe-register/pipeline";
+import { SIGNATURE_VERSION } from "@/lib/cafe-register/signature";
+import { type MenuItem } from "@/lib/cafe-register/match";
 import { adminCreateCafeOrder } from "@/actions/admin-cafe-orders";
 import { resolveOrderDate } from "@/lib/cafe-order-date";
 import { istDateKey } from "@/lib/ist";
@@ -19,55 +18,42 @@ import { istDateKey } from "@/lib/ist";
 /**
  * Photograph of the register in, reviewed orders out.
  *
- * Three steps, deliberately separate: transcribe, match, then let a human
- * approve. Nothing is created from a photograph alone — these rows are
- * real money against real tills, and the value of the feature is saving
- * the typing, not skipping the checking.
+ * Three steps, deliberately separate: read the page, narrow each row to
+ * the items its price allows, then let a human approve. Nothing is
+ * created from a photograph alone — these rows are real money against
+ * real tills, and the value of the feature is saving the typing, not
+ * skipping the checking.
  *
- * The learning happens on approval. Whatever the admin corrects becomes
- * an alias, so the same shorthand is understood without help next time.
- * There is no separate approval queue for those aliases, unlike the
- * booking bot's learned words: the admin corrected the row on a screen
- * where they were already confirming every line, and that IS the
- * approval. A second one would be ceremony.
+ * ── Why there is no AI model behind this any more ────────────────────
+ *
+ * It used to call a hosted multimodal model, and that was the wrong
+ * shape for this page as well as a dependency. Four items on this menu
+ * exist at more than one price under the SAME name — Sprite and Thums
+ * Up at ₹20, ₹50 and ₹85; Fanta at two; Water bottle at two — so
+ * reading the handwriting cannot decide which was sold, however well it
+ * is read. The price can. The reader is therefore geometric and local:
+ * find the ruled grid, read the price against the sixteen the menu can
+ * produce, and choose the item from what that price allows.
+ *
+ * The learning is the same shape it always was, and lives in
+ * CafeCellSample: every approved row stores the cell's descriptor
+ * against what the human said it was, and the next page matches by
+ * nearest neighbour. No model file, no training step, no inference
+ * service — the admin confirming a row IS the update.
  */
 
 const PERMISSION = "MANAGE_CAFE_ORDERS";
 
-export interface ReviewRow {
-  rawItem: string;
-  cafeItemId: string | null;
-  itemName: string | null;
-  matchSource: "alias" | "exact" | "fuzzy" | "none";
-  qty: number;
-  /** As written on the page. Kept beside the menu price, not merged. */
-  writtenPrice: number | null;
-  time: string | null;
-  payment: "CASH" | "UPI_QR" | null;
-  /** Set when the written figure disagrees with the menu's own price. */
-  priceWarning: { expected: number; written: number } | null;
-}
-
-export interface ExtractResult {
-  uploadId: string | null;
-  rows: ReviewRow[];
-  error: string | null;
-  /** Rows the rules resolved with no help — the number that should climb. */
-  autoMatched: number;
-  latencyMs: number;
-}
-
-async function menuAndAliases(): Promise<{ menu: MenuItem[]; aliases: Alias[] }> {
-  const [items, aliasRows] = await Promise.all([
-    db.cafeItem.findMany({
-      where: { isAvailable: true },
-      select: { id: true, name: true, price: true },
-      orderBy: { name: "asc" },
-    }),
-    db.cafeItemAlias.findMany({ select: { term: true, cafeItemId: true } }),
-  ]);
-  return { menu: items, aliases: aliasRows };
-}
+// ReviewRow and ExtractResult live with the reader, in
+// lib/cafe-register/pipeline.ts, and callers import them FROM THERE.
+//
+// They are deliberately not re-exported here. A `"use server"` module
+// may export nothing but async functions — types included — and a
+// `export type { … }` re-export is not erased the way a locally
+// declared `interface` is: the transform enumerates it as a real
+// export and the build fails on a symbol that does not exist at
+// runtime. It fails at build and never at `tsc`, which is what makes it
+// worth a comment. See gotcha 37 in docs/PROJECT-CONTEXT.md.
 
 /** The menu, for the review table's per-row dropdown. */
 export async function getCafeMenuOptions(): Promise<MenuItem[]> {
@@ -80,107 +66,62 @@ export async function getCafeMenuOptions(): Promise<MenuItem[]> {
 }
 
 /**
- * Transcribe a photographed page and match what it says to the menu.
+ * Read a photographed page and narrow each row to its candidates.
  *
- * `imageDataUrl` is a data: URL rather than a hosted file — a page of the
- * day's takings should not need to be publicly reachable for a third
- * party to read it, and nothing here needs the image afterwards except
- * the audit row.
+ * `imageDataUrl` is a data: URL rather than a hosted file — a page of
+ * the day's takings should not need to be publicly reachable, and now
+ * that nothing leaves this server it never is.
  */
 export async function extractRegisterImage(
   imageDataUrl: string,
 ): Promise<ExtractResult> {
   const admin = await requireAdmin(PERMISSION);
-
-  const vision = await readRegisterImage(imageDataUrl);
-  const { menu, aliases } = await menuAndAliases();
-  const byId = new Map(menu.map((m) => [m.id, m]));
-
-  const rows: ReviewRow[] = vision.rows.map((r) => {
-    const m = matchItem(r.item, menu, aliases);
-    const qty = r.qty != null && r.qty > 0 ? Math.min(99, Math.round(r.qty)) : 1;
-    const item = m.cafeItemId ? (byId.get(m.cafeItemId) ?? null) : null;
-    return {
-      rawItem: m.rawItem,
-      cafeItemId: m.cafeItemId,
-      itemName: m.itemName,
-      matchSource: m.matchSource,
-      qty,
-      writtenPrice: r.price,
-      time: r.time,
-      payment: normalizePayment(r.payment),
-      priceWarning: priceMismatch(r.price, qty, item),
-    };
-  });
-
-  const autoMatched = rows.filter((r) => r.cafeItemId != null).length;
-
-  // Logged before anything is created, so a page that was read and then
-  // abandoned is still visible — those are the ones worth looking at.
-  const upload = await db.cafeRegisterUpload
-    .create({
-      data: {
-        // The photograph itself is not stored: it is a page of a paper
-        // book that stays in the cafe, and keeping copies of it earns
-        // nothing. The transcription is the useful part.
-        imageUrl: "",
-        rawResult: (vision.raw ?? null) as never,
-        rowCount: rows.length,
-        autoMatchedCount: autoMatched,
-        uploadedByAdminId: admin.id,
-        error: vision.error,
-        latencyMs: vision.latencyMs,
-      },
-      select: { id: true },
-    })
-    .catch(() => null);
-
-  return {
-    uploadId: upload?.id ?? null,
-    rows,
-    error: vision.error,
-    autoMatched,
-    latencyMs: vision.latencyMs,
-  };
+  return extractRegisterPage(imageDataUrl, admin.id);
 }
 
 export interface ConfirmRow {
-  rawItem: string;
+  /** Which read row this is. Pairs the admin's decision with the
+   *  descriptor the server measured. */
+  index: number;
   cafeItemId: string;
   qty: number;
   payment: "CASH" | "UPI_QR";
-  /** True when the admin changed the item this row was matched to. */
+  /**
+   * The figure written in the Price column, as the admin confirmed or
+   * typed it. Not used for money — the order is priced from the menu —
+   * but it is the LABEL for the price cell's descriptor, and so the
+   * thing that makes the next page's prices readable.
+   */
+  writtenPrice: number | null;
+  /** True when the admin changed the item the reader proposed. */
   corrected: boolean;
 }
 
 /**
- * Create the orders the admin approved, and learn from what they changed.
+ * Create the orders the admin approved, and learn from every row.
  *
- * One order per row. The register is a running list of individual counter
- * sales, so that is the honest reading of it — grouping rows by time
- * would invent a basket nobody rang up, and the times on the page are the
- * customer's booking slot rather than the moment of sale.
+ * One order per row. The register is a running list of individual
+ * counter sales, so that is the honest reading of it — grouping rows by
+ * time would invent a basket nobody rang up, and the times on the page
+ * are the customer's booking slot rather than the moment of sale.
  *
  * Orders go through adminCreateCafeOrder, the same path the walk-in POS
- * uses. Nothing about payments, totals or stock is reimplemented here;
- * this screen only decides WHAT to create.
+ * uses. Nothing about payments, totals or stock is reimplemented here.
  */
 export async function confirmRegisterOrders(input: {
   uploadId: string | null;
   rows: ConfirmRow[];
   /**
    * The IST day this register page covers, "YYYY-MM-DD". Omitted =
-   * today, which is what every page created before this argument
-   * existed assumed.
+   * today.
    *
    * One date for the whole upload, not one per row, because a page of
    * the paper register IS a day — that is the unit the book is kept in.
    *
-   * Deliberately NOT derived from the rows' `time` column. That column
-   * is the customer's booking slot, not the moment of sale (see the
-   * note above about why rows are never grouped by it), so reading a
-   * sale time out of it would be inventing one. The orders therefore
-   * all land at midday IST on the chosen day; see istNoonUtc.
+   * Deliberately NOT derived from the rows' time column. That column is
+   * the customer's booking slot, not the moment of sale, so reading a
+   * sale time out of it would be inventing one. The orders land at
+   * midday IST on the chosen day; see istNoonUtc.
    */
   orderDate?: string;
 }): Promise<{
@@ -207,24 +148,26 @@ export async function confirmRegisterOrders(input: {
   let created = 0;
   let failed = 0;
   const orderIds: string[] = [];
+  // Only rows whose order actually got made are worth learning from. A
+  // row that failed on an unavailable item may well have been read
+  // wrong, and teaching the matcher from it would make the same
+  // mistake easier next time.
+  const madeIt: ConfirmRow[] = [];
 
   for (const row of rows) {
     try {
       const res = await adminCreateCafeOrder({
         items: [{ cafeItemId: row.cafeItemId, quantity: row.qty }],
         paymentMethod: row.payment,
-        // Validated there, once, rather than re-checked per row here.
-        // A page dated to anything but today also completes on arrival
-        // instead of queueing at the kitchen — these sales were served
-        // hours or days ago.
         orderDate: input.orderDate,
       });
       // Each row is its own order, created one at a time on purpose: a
-      // page of twelve sales must not become all-or-nothing, and a single
-      // unavailable item should not cost the other eleven.
+      // page of twelve sales must not become all-or-nothing, and a
+      // single unavailable item should not cost the other eleven.
       if ((res as { success?: boolean })?.success === false) failed++;
       else {
         created++;
+        madeIt.push(row);
         const id = (res as { order?: { id?: string } })?.order?.id;
         if (id) orderIds.push(id);
       }
@@ -233,36 +176,7 @@ export async function confirmRegisterOrders(input: {
     }
   }
 
-  // ── Learn ────────────────────────────────────────────────────────
-  //
-  // Every approved row teaches the shorthand, not just the corrected
-  // ones: a row the rules matched by luck is worth pinning down so the
-  // next page does not depend on the same luck. Upserting means a
-  // shorthand that changes meaning simply gets re-pointed.
-  let learned = 0;
-  for (const row of rows) {
-    const term = normalizeTerm(row.rawItem);
-    if (!term) continue;
-    try {
-      await db.cafeItemAlias.upsert({
-        where: { term },
-        create: {
-          term,
-          cafeItemId: row.cafeItemId,
-          source: row.corrected ? "admin" : "auto",
-          createdBy: admin.id,
-        },
-        update: {
-          cafeItemId: row.cafeItemId,
-          seenCount: { increment: 1 },
-          ...(row.corrected ? { source: "admin" } : {}),
-        },
-      });
-      learned++;
-    } catch {
-      // One bad alias must not lose the orders that were already made.
-    }
-  }
+  const learned = await learnFromPage(input.uploadId, madeIt, admin.id);
 
   if (input.uploadId) {
     await db.cafeRegisterUpload
@@ -281,6 +195,64 @@ export async function confirmRegisterOrders(input: {
   return { success: created > 0, created, failed, learned };
 }
 
+export interface SampleRow {
+  id: string;
+  kind: string;
+  label: string;
+  itemName: string | null;
+  crop: string | null;
+  createdAt: Date;
+}
+
+/**
+ * What the reader has been taught, newest first.
+ *
+ * Shown as pictures, not as text. The whole point of a nearest-
+ * neighbour matcher is that a human can audit it — "these four crops
+ * are what it thinks Lays Chips looks like" is checkable in a glance,
+ * and a mislabelled one is obvious and removable.
+ */
+export async function listCellSamples(kind = "ITEM"): Promise<SampleRow[]> {
+  await requireAdmin(PERMISSION);
+  const rows = await db.cafeCellSample.findMany({
+    where: { kind, version: SIGNATURE_VERSION },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+    select: { id: true, kind: true, label: true, crop: true, createdAt: true },
+  });
+  const itemIds = [...new Set(rows.filter((r) => r.kind === "ITEM").map((r) => r.label))];
+  const items = itemIds.length
+    ? await db.cafeItem.findMany({
+        where: { id: { in: itemIds } },
+        select: { id: true, name: true, price: true },
+      })
+    : [];
+  const names = new Map(items.map((i) => [i.id, `${i.name} · ₹${i.price}`]));
+  return rows.map((r) => ({
+    id: r.id,
+    kind: r.kind,
+    label: r.label,
+    itemName: r.kind === "ITEM" ? (names.get(r.label) ?? "(deleted item)") : r.label,
+    crop: r.crop,
+    createdAt: r.createdAt,
+  }));
+}
+
+/** Forget one taught cell. For when a row was confirmed wrong and the
+ *  matcher has been learning from the mistake. */
+export async function deleteCellSample(
+  id: string,
+): Promise<{ success: boolean; error?: string }> {
+  await requireAdmin(PERMISSION);
+  try {
+    await db.cafeCellSample.delete({ where: { id } });
+  } catch {
+    return { success: false, error: "Couldn't remove that." };
+  }
+  revalidatePath("/admin/cafe-register");
+  return { success: true };
+}
+
 export interface AliasRow {
   id: string;
   term: string;
@@ -289,7 +261,16 @@ export interface AliasRow {
   source: string;
 }
 
-/** The shorthand the system has been taught, most-used first. */
+/**
+ * The text shorthand the old reader was taught.
+ *
+ * Kept, and no longer used for matching. The reader does not transcribe
+ * the item column any more, so there is no text to look a term up by —
+ * CafeCellSample is where learning goes now. These rows are left in
+ * place because they are a record of which shorthand the staff actually
+ * use, which is worth having when reading a page by hand, and because
+ * deleting a table to tidy up is how you lose the one thing you needed.
+ */
 export async function listCafeAliases(): Promise<AliasRow[]> {
   await requireAdmin(PERMISSION);
   const rows = await db.cafeItemAlias.findMany({
@@ -312,7 +293,7 @@ export async function listCafeAliases(): Promise<AliasRow[]> {
   }));
 }
 
-/** Forget a mapping. The next page asks about that shorthand again. */
+/** Forget a mapping. */
 export async function deleteCafeAlias(
   id: string,
 ): Promise<{ success: boolean; error?: string }> {
