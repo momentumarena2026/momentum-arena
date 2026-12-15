@@ -17,7 +17,6 @@ import assert from "node:assert/strict";
 
 import {
   binarize,
-  cropBinary,
   inkBounds,
   hasMark,
   inkDensity,
@@ -299,6 +298,79 @@ test("cells land inside their column, never across a rule", () => {
       "cell ends before its right rule",
     );
   }
+});
+
+
+// ── The two failures a drawn page cannot show you ───────────────────
+//
+// Both of these shipped to production and broke it, and BOTH passed
+// every test above, because a drawn page fills its own canvas and the
+// rules in it happened to be two pixels wide. A photograph is neither.
+// `photographed()` exists to break those two assumptions on purpose.
+
+/** A page shot with surroundings: the ruled table fills only `share` of
+ *  the frame, and the rules are `thick` pixels wide. */
+function photographed(share: number, thick: number): { img: Gray; rows: number } {
+  const w = 1200;
+  const h = 900;
+  const img = page(w, h);
+  img.data.fill(238);
+  const tableH = Math.round(h * share);
+  const top = Math.round((h - tableH) / 2);
+  const bottom = top + tableH;
+  const cols = [120, 460, 600, 760, 950, 1050, 1130];
+  for (const x of cols) vline(img, x, top, bottom, 30, thick);
+  let rows = 0;
+  for (let r = 0; ; r++) {
+    const y = top + 14 + r * 52;
+    if (y + 30 > bottom) break;
+    word(img, 130, y, 210, 26, 500 + (r % 5));
+    word(img, 480, y, 18, 26, 900);
+    word(img, 620, y, 60, 26, 700 + (r % 5));
+    rows++;
+  }
+  return { img, rows };
+}
+
+test("the table need not fill the frame", () => {
+  // The rule threshold was a share of the IMAGE height, so it demanded a
+  // pen line longer than the table itself and found nothing. A real
+  // photograph always has a margin, a header, a desk, a facing page.
+  for (const share of [0.95, 0.7, 0.5, 0.35, 0.25]) {
+    const { img, rows } = photographed(share, 3);
+    const bin = binarize(img);
+    const rules = findColumnRules(bin);
+    assert.equal(rules.length, 7, `${share * 100}% of frame: found ${rules.length} rules`);
+    assert.equal(findRows(bin, rules).length, rows, `${share * 100}% of frame: rows`);
+  }
+});
+
+test("a rule thicker than one pixel does not merge the page into one row", () => {
+  // The worse of the two. Row segmentation discounted the vertical rules
+  // by subtracting ONE pixel per rule; at three pixels each, seven rules
+  // left twelve pixels of ink on every row, which sat above the valley
+  // threshold everywhere. The profile had no valleys and the whole table
+  // came back as a single row — on every page, at every size.
+  for (const thick of [1, 2, 3, 4, 6]) {
+    const { img, rows } = photographed(0.8, thick);
+    const bin = binarize(img);
+    const rules = findColumnRules(bin);
+    assert.equal(rules.length, 7, `${thick}px rules: found ${rules.length}`);
+    assert.equal(
+      findRows(bin, rules).length,
+      rows,
+      `${thick}px rules: got ${findRows(bin, rules).length} rows, expected ${rows}`,
+    );
+  }
+});
+
+test("a blank frame still nominates no rules", () => {
+  // The threshold is now relative to the page's own tallest ink column,
+  // so it needs a floor: without one, the darkest speck on an empty page
+  // becomes the peak and then becomes a rule.
+  const blank = page(1200, 900);
+  blank.data.fill(240);
+  assert.ok(findColumnRules(binarize(blank)).length < 3);
 });
 
 // ── Signatures ──────────────────────────────────────────────────────

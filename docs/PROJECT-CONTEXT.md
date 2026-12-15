@@ -1191,6 +1191,35 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+42. **A drawn test page fills its own canvas, and that hid two
+    production bugs in the register reader.** Both passed every test in
+    `tests/cafe-register-vision.test.ts` and both broke the live screen
+    on the first real photograph:
+
+    - The column-rule threshold was a share of the IMAGE height, so it
+      demanded a pen line longer than the table. A drawn page IS the
+      table; a photograph has a margin, a header, a desk and often the
+      facing page, so below about half the frame it found zero rules.
+      Now measured against the page's own tallest ink column, with an
+      absolute floor so a blank frame cannot nominate its grain.
+    - Worse: row segmentation discounted the vertical rules by
+      subtracting ONE pixel per rule. The drawn rules happened to be two
+      pixels wide so it just about held; at the three-plus pixels a
+      downscaled photo actually produces, seven rules left ~12 ink
+      pixels on EVERY row, above the valley threshold everywhere. The
+      profile had no valleys and the entire table came back as a SINGLE
+      row — at every page size. Now the row profile sums the cell
+      interiors and skips a margin either side of each rule, which is
+      exact and needs no estimate of thickness.
+
+    The rule for the next person: a synthetic image tests the ALGORITHM,
+    never the INPUT. When drawing a fixture, vary the thing a camera
+    varies — how much of the frame the subject fills, stroke thickness,
+    lighting, angle — and assert across that range, not at one
+    comfortable setting. `photographed()` in that suite does this for
+    the two that bit; add to it rather than drawing another ideal page.
+    And nothing here replaces one real photograph.
+
 41. **A route that imports sharp must be named in
     `outputFileTracingIncludes`, and "it works locally" proves
     nothing.** The globs are linux-only, so they match NOTHING on a

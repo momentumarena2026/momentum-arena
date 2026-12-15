@@ -157,12 +157,29 @@ export function rotateGray(img: Gray, deg: number): Gray {
  */
 export function findColumnRules(
   bin: Binary,
-  opts: { minHeightShare?: number; minGap?: number } = {},
+  opts: { minHeightShare?: number; minGap?: number; minPeakShare?: number } = {},
 ): number[] {
-  const minHeightShare = opts.minHeightShare ?? 0.5;
   const minGap = opts.minGap ?? Math.max(8, Math.round(bin.width / 40));
   const profile = columnInk(bin);
-  const threshold = bin.height * minHeightShare;
+
+  // Measured against the TALLEST column of ink on the page, not against
+  // the image height. A photograph never has the table filling the
+  // frame — there is a margin, a header, the desk, the facing page — so
+  // a threshold of "half the image" demands a rule longer than the
+  // table and finds nothing at all. Synthetic pages hid this completely
+  // because a drawn page fills its own canvas; measured on a frame the
+  // table filled less than half of, detection returned zero rules.
+  //
+  // Relative to the peak, the only thing that matters is that a rule is
+  // much taller than the writing beside it, which is true at any zoom.
+  let peak = 0;
+  for (let x = 0; x < profile.length; x++) if (profile[x] > peak) peak = profile[x];
+  const relative = peak * (opts.minPeakShare ?? 0.55);
+  // A floor so a blank page cannot nominate its own grain as a rule:
+  // whatever the peak, a rule has to run down a real part of the frame.
+  const floor = bin.height * (opts.minHeightShare ?? 0.12);
+  const threshold = Math.max(relative, floor);
+  if (peak < floor) return [];
 
   // Collect runs of columns over threshold, then take each run's
   // centre of mass. A pen line is two to four pixels wide after
@@ -228,14 +245,29 @@ export function findRows(
   if (width <= 0) return [];
 
   const minRowHeight = opts.minRowHeight ?? Math.max(6, Math.round(bin.height / 120));
-  const profile = rowInk(bin, { x: left, y: 0, width, height: bin.height });
 
-  // Blank the rule columns out of the profile by subtracting their
-  // contribution: each rule adds roughly one ink pixel per row.
-  const ruleAllowance = columnRules.length + 2;
-  const cleaned = new Float64Array(profile.length);
-  for (let i = 0; i < profile.length; i++) {
-    cleaned[i] = Math.max(0, profile[i] - ruleAllowance);
+  // Sum ink over the CELL INTERIORS only, skipping a margin either side
+  // of every rule.
+  //
+  // This used to measure the whole band and subtract a flat allowance of
+  // one pixel per rule. That is wrong whenever a rule is more than a
+  // pixel wide, which after downscaling it always is: seven rules three
+  // pixels thick put 21 ink pixels on EVERY row, the allowance removed
+  // nine, and the remaining twelve sat above the valley threshold on
+  // every row of the page. The profile therefore had no valleys at all
+  // and the entire table came back as ONE row.
+  //
+  // Excluding the rules by position is exact and needs no estimate of
+  // how thick they are. The margin covers a rule drawn slightly wobbly
+  // and the blur that downscaling puts either side of it.
+  const margin = Math.max(2, Math.round(bin.width / 300));
+  const cleaned = new Float64Array(bin.height);
+  for (let i = 0; i < columnRules.length - 1; i++) {
+    const x0 = columnRules[i] + margin;
+    const x1 = columnRules[i + 1] - margin;
+    if (x1 <= x0) continue;
+    const band = rowInk(bin, { x: x0, y: 0, width: x1 - x0, height: bin.height });
+    for (let y = 0; y < band.length; y++) cleaned[y] += band[y];
   }
 
   // Threshold relative to the page's own busiest row, not an absolute
