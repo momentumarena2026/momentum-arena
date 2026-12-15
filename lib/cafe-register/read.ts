@@ -15,21 +15,13 @@
  */
 
 import {
-  binarize,
   cropGray,
   cropBinary,
-  hasMark,
+  markStrength,
   type Gray,
   type Rect,
 } from "./raster";
-import {
-  findColumnRules,
-  findRows,
-  estimateSkew,
-  rotateGray,
-  rowCells,
-  type Grid,
-} from "./grid";
+import { findGrid, rowCells, type Grid } from "./grid";
 import { computeSignature, classify, type LabelledSample, type Signature } from "./signature";
 import {
   candidatesForLine,
@@ -209,12 +201,19 @@ export async function readRegisterPage(
     );
   }
 
-  // Geometry, on the straightened page.
-  const probe = binarize(gray);
-  const skew = estimateSkew(probe);
-  const straight = rotateGray(gray, skew);
-  const bin = binarize(straight);
-  const columnRules = findColumnRules(bin);
+  // Geometry, via findGrid — the ONE implementation.
+  //
+  // This used to call findColumnRules and findRows itself and assemble
+  // its own Grid, which is the "two files doing the same job" trap this
+  // repo keeps paying for. It cost the register reader its first real
+  // page: findGrid had learned to bracket the table with its outer
+  // edges and to read rows off the diary's printed rules, and none of
+  // that reached production, because the code production actually runs
+  // was this copy. It saw five rules where findGrid saw seven, so the
+  // Item and Cash columns vanished, the roles shifted, and the payment
+  // ticks were never read at all.
+  const { grid, binary: bin, gray: straight } = findGrid(gray, { expectedColumns: 6 });
+  const columnRules = grid.columnRules;
 
   if (columnRules.length < 3) {
     const r = empty(
@@ -224,22 +223,8 @@ export async function readRegisterPage(
     return r;
   }
 
-  const rowRects = findRows(bin, columnRules);
+  const rowRects = grid.rows;
   const roles = assignRoles(columnRules.length - 1);
-  const grid: Grid = {
-    columnRules,
-    rows: rowRects,
-    bounds: {
-      x: columnRules[0],
-      y: rowRects.length ? rowRects[0].y : 0,
-      width: columnRules[columnRules.length - 1] - columnRules[0],
-      height: rowRects.length
-        ? rowRects[rowRects.length - 1].y + rowRects[rowRects.length - 1].height - rowRects[0].y
-        : bin.height,
-    },
-    skewDegrees: skew,
-    warning: rowRects.length ? null : "Found the columns but no written rows.",
-  };
 
   const priceLabels = new Set(writtenPriceLabels(opts.menu).map((p) => String(p)));
   const rows: ReadRow[] = [];
@@ -278,11 +263,32 @@ export async function readRegisterPage(
     // tick is a tick.
     const onlineRect = find("online");
     const cashRect = find("cash");
-    const online = onlineRect ? hasMark(bin, onlineRect) : false;
-    const cash = cashRect ? hasMark(bin, cashRect) : false;
-    // Both ticked is a contradiction, not a sum. Refuse and let the
-    // admin read their own handwriting rather than charge one of them.
-    const payment = online && cash ? null : online ? "UPI_QR" : cash ? "CASH" : null;
+    const onlineInk = onlineRect ? markStrength(bin, onlineRect) : 0;
+    const cashInk = cashRect ? markStrength(bin, cashRect) : 0;
+    // Both ticked is a contradiction, not a sum — but only when they
+    // are actually comparable.
+    //
+    // Ticks here are drawn with a flourish and the tail crosses the
+    // rule into the next column, so the neighbour reports a mark too.
+    // On the real page the one cash sale read 280 ink against 97 that
+    // had merely leaked across; calling that a tie threw away the one
+    // row on the page that was not a UPI payment. A column carrying
+    // twice the ink of the other has plainly won; anything closer is
+    // genuinely ambiguous and still refuses, so the admin reads their
+    // own handwriting rather than the till charging the wrong method.
+    const DECISIVE = 2;
+    const payment: "CASH" | "UPI_QR" | null =
+      onlineInk && cashInk
+        ? onlineInk >= cashInk * DECISIVE
+          ? "UPI_QR"
+          : cashInk >= onlineInk * DECISIVE
+            ? "CASH"
+            : null
+        : onlineInk
+          ? "UPI_QR"
+          : cashInk
+            ? "CASH"
+            : null;
 
     // The item, chosen from what the price allows.
     const itemRect = find("item");

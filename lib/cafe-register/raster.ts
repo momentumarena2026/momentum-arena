@@ -163,6 +163,29 @@ export function inkDensity(img: Binary, rect: Rect): number {
  * hold, so a long smudge of dust down one edge does not count and
  * neither does a dense blot the size of a full stop.
  */
+/**
+ * How much ink a cell's mark carries, or 0 when it holds no mark.
+ *
+ * Exists so two tick columns can be COMPARED rather than merely asked
+ * a yes/no question each. A tick drawn with a flourish spills over the
+ * rule into the next column, which then answers "yes" as well, and two
+ * yesses look like a contradiction when one is three times the other.
+ */
+export function markStrength(
+  img: Binary,
+  rect: Rect,
+  opts: { minSpan?: number; minPixels?: number } = {},
+): number {
+  if (!hasMark(img, rect, opts)) return 0;
+  const r = clampRect(img, rect);
+  let ink = 0;
+  for (let y = r.y; y < r.y + r.height; y++) {
+    const base = y * img.width;
+    for (let x = r.x; x < r.x + r.width; x++) if (img.data[base + x]) ink++;
+  }
+  return ink;
+}
+
 export function hasMark(
   img: Binary,
   rect: Rect,
@@ -177,7 +200,19 @@ export function hasMark(
   let ink = 0;
   for (let i = 0; i < crop.data.length; i++) ink += crop.data[i];
 
-  const minPixels = opts.minPixels ?? Math.max(6, Math.round(r.height * 0.4));
+  // A tick is a two-dimensional stroke, so its ink scales with the
+  // SQUARE of the writing's size, not with the row height alone.
+  //
+  // At 0.4x the row height this bar was about twelve pixels, which on a
+  // real page is satisfied by almost any smudge. The diary's printed
+  // rule bleeding a few pixels into the Cash column cleared it on four
+  // rows, each of those rows then had "both" columns ticked, and
+  // read.ts — correctly — reported no payment method at all rather than
+  // guessing. Measured on the first real page: a genuine tick is
+  // 280-430 ink pixels at a row height of 29, while the worst spurious
+  // mark is 57. 2.5x the row height puts the bar at 72, clear of the
+  // noise and well under the faintest real tick.
+  const minPixels = opts.minPixels ?? Math.max(8, Math.round(r.height * 2.5));
   if (ink < minPixels) return false;
 
   // Measured against the ROW HEIGHT, not the cell's area or its

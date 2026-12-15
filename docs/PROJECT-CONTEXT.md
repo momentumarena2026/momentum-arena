@@ -1191,6 +1191,93 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+43. **What the first real register photograph cost, and the five bugs
+    it found in one go.** The reader passed 798 tests and failed on the
+    first page an admin uploaded. Every one of these was invisible to a
+    drawn fixture:
+
+    - **The skew correction was applied BACKWARDS.** `shearedColumnEnergy`
+      shifts `x -> x + (y-midY)*tan(deg)`, so the angle that stacks a
+      tilted rule into one column is the NEGATIVE of the page's tilt;
+      `rotateGray(img, deg)` straightens a line whose x grows with y at
+      `+tan(deg)`. `findGrid` passed one into the other. A page leaning
+      +1.6 degrees was rotated to about 3.2, which smears a vertical
+      rule ~36px sideways — wider than the gap between two rules. The
+      detector then found thirteen "rules", mostly the printed calendar
+      in the masthead. `estimateSkew` now returns the page's REAL tilt.
+      A drawn page has no skew, so rotating it the wrong way by 0.0
+      degrees is still 0.0 degrees: nothing caught it for free.
+    - **Five pen rules, six columns.** The writer rules the lines
+      BETWEEN columns and lets the page edge close each end. Cells are
+      built between consecutive rules, so Item and Cash — the thing
+      bought and half the payment — simply did not exist.
+      `withTableEdges` brackets the rules with the table's own edges.
+    - **Rows are PRINTED, not inferred.** This is a daily diary: every
+      row already has a rule under it at a fixed pitch. Hunting valleys
+      in the ink profile fights the handwriting, which crosses rows
+      freely. `findRuledRows` reads the printed ladder and recovers the
+      pitch by dividing each gap by its nearest whole number of
+      pitches — so a page where half the lines are buried under writing
+      still yields every row. Crucially the ladder is extended BACKWARD
+      too: the busiest rows have the most-broken lines, so the first six
+      rows of the real page were the ones that went missing.
+    - **The ladder must be clipped to the table.** Left free it
+      extrapolated its pitch up over the masthead and invented nine
+      rows above the first item. `tableVerticalExtent` measures how far
+      the ruled columns run — by LONGEST CONTIGUOUS RUN, never
+      first-to-last ink, since a masthead puts some ink near y=0 in
+      nearly every column and first-to-last called the whole image the
+      table.
+    - **A tick spills into the next column.** Drawn with a flourish, it
+      crosses the rule, so both tick columns answer "marked" and the
+      both-ticked-is-a-contradiction rule threw the payment away on
+      fourteen rows of seventeen. Columns are now COMPARED
+      (`markStrength`): twice the ink wins, anything closer still
+      refuses. Two supporting fixes: the row band insets by 14% of the
+      pitch so the printed rule is not inside the cell (it is ink
+      straight across every column, ticks included), and `hasMark`'s
+      floor is 2.5x the row height, not 0.4x — a tick is a 2D stroke,
+      and at 0.4x almost any smudge cleared the bar.
+
+    And the one that made it all worse: **`read.ts` had its own copy of
+    the grid logic** and never called `findGrid`, so none of the above
+    reached production even after it was written. That is the "two files
+    doing the same job" trap CLAUDE.md warns about, in the module whose
+    own tests exist to enforce exactly that rule. It now calls findGrid.
+
+    Result on that page: 6 columns, 18 rows (header + 17 sales), every
+    payment method correct. Price and quantity stay blank on a first
+    page by design — they are learned from what the admin types.
+
+42. **A drawn test page fills its own canvas, and that hid two
+    production bugs in the register reader.** Both passed every test in
+    `tests/cafe-register-vision.test.ts` and both broke the live screen
+    on the first real photograph:
+
+    - The column-rule threshold was a share of the IMAGE height, so it
+      demanded a pen line longer than the table. A drawn page IS the
+      table; a photograph has a margin, a header, a desk and often the
+      facing page, so below about half the frame it found zero rules.
+      Now measured against the page's own tallest ink column, with an
+      absolute floor so a blank frame cannot nominate its grain.
+    - Worse: row segmentation discounted the vertical rules by
+      subtracting ONE pixel per rule. The drawn rules happened to be two
+      pixels wide so it just about held; at the three-plus pixels a
+      downscaled photo actually produces, seven rules left ~12 ink
+      pixels on EVERY row, above the valley threshold everywhere. The
+      profile had no valleys and the entire table came back as a SINGLE
+      row — at every page size. Now the row profile sums the cell
+      interiors and skips a margin either side of each rule, which is
+      exact and needs no estimate of thickness.
+
+    The rule for the next person: a synthetic image tests the ALGORITHM,
+    never the INPUT. When drawing a fixture, vary the thing a camera
+    varies — how much of the frame the subject fills, stroke thickness,
+    lighting, angle — and assert across that range, not at one
+    comfortable setting. `photographed()` in that suite does this for
+    the two that bit; add to it rather than drawing another ideal page.
+    And nothing here replaces one real photograph.
+
 41. **A route that imports sharp must be named in
     `outputFileTracingIncludes`, and "it works locally" proves
     nothing.** The globs are linux-only, so they match NOTHING on a
