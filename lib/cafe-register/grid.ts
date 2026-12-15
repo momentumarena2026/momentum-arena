@@ -73,7 +73,31 @@ export function rowCells(grid: Grid, row: Rect): Rect[] {
  */
 export function estimateSkew(bin: Binary, maxDegrees = 4): number {
   const coarse = search(bin, -maxDegrees, maxDegrees, 0.5);
-  return search(bin, coarse - 0.5, coarse + 0.5, 0.1);
+  const shear = search(bin, coarse - 0.5, coarse + 0.5, 0.1);
+
+  // NEGATED, because the search and the rotation speak opposite
+  // conventions and this function's job is to answer in the rotation's.
+  //
+  // shearedColumnEnergy moves a pixel x -> x + (y - midY) * tan(deg), so
+  // the angle that stacks a tilted rule into one column is the NEGATIVE
+  // of the page's actual tilt. rotateGray(img, deg) does the reverse: it
+  // straightens a source line whose x grows with y at +tan(deg).
+  //
+  // findGrid fed one straight into the other, so every page was rotated
+  // the WRONG WAY and its skew doubled. On the first real photograph the
+  // page leaned +1.6 degrees, this returned -1.6, and the correction
+  // took it to about 3.2 — enough to smear a vertical rule ~36px
+  // sideways over the height of the table, which is wider than the gap
+  // that separates two rules. Column detection then found thirteen
+  // "rules" (mostly the printed calendar in the header) instead of five,
+  // and row detection had nothing coherent to work with.
+  //
+  // It survived every synthetic test because a drawn page has no skew:
+  // rotating it the wrong way by 0.0 degrees is still 0.0 degrees.
+  //
+  // Returning the page's REAL tilt also makes the number meaningful to
+  // the caller, which reports it to the admin.
+  return -shear;
 }
 
 function search(bin: Binary, lo: number, hi: number, step: number): number {
@@ -318,6 +342,234 @@ export function findRows(
  * they can see it has put the Price rule through the middle of the
  * Item column and simply re-shoot.
  */
+/**
+ * Add the table's outer edges to the list of internal rules.
+ *
+ * A ruled page is drawn, not printed: the writer rules the lines that
+ * SEPARATE the columns and lets the page's own edges close the table at
+ * each side. The first real register photograph had five pen rules for
+ * six columns, so pairing consecutive rules produced four cells and
+ * silently dropped the Item and Cash columns — the two that matter most,
+ * one being the thing being bought and the other half the payment.
+ *
+ * The edges are found as ink, not assumed: a page shot with its margins
+ * usually shows the sheet's edge as a strong column, and when it does
+ * not we fall back to how far the rows' own ink actually reaches.
+ */
+export function withTableEdges(bin: Binary, rules: number[]): number[] {
+  if (rules.length < 2) return rules;
+  const profile = columnInk(bin);
+  let peak = 0;
+  for (const v of profile) if (v > peak) peak = v;
+  const minGap = Math.max(8, Math.round(bin.width / 40));
+  // A table edge is weaker than an internal rule — it is often just the
+  // sheet against the desk — so it gets a lower bar than findColumnRules
+  // uses, but still has to run down a real part of the page.
+  const edgeFloor = peak * 0.25;
+
+  const bestIn = (from: number, to: number): number | null => {
+    let bx = -1;
+    let bv = edgeFloor;
+    for (let x = Math.max(0, from); x < Math.min(bin.width, to); x++) {
+      if (profile[x] > bv) { bv = profile[x]; bx = x; }
+    }
+    return bx >= 0 ? bx : null;
+  };
+
+  const out = [...rules];
+  const left = bestIn(0, rules[0] - minGap);
+  if (left !== null) out.unshift(left);
+  const right = bestIn(rules[rules.length - 1] + minGap, bin.width);
+  if (right !== null) out.push(right);
+  return out;
+}
+
+/**
+ * Find rows from the page's PRINTED rules, not from gaps in the writing.
+ *
+ * This register is a pre-printed diary: every row already has a line
+ * under it, evenly spaced, and the writer works between them. Reading
+ * those lines is far more reliable than looking for valleys in the ink,
+ * because handwriting does not respect its row — a descender, a bracket
+ * or a tall "P" crosses into the row below and welds the two together
+ * in an ink profile, while the printed line underneath stays exactly
+ * where it is.
+ *
+ * The pitch is the robust part. Lines that handwriting covers are simply
+ * missing from the detections, so the gaps between what we DO find come
+ * out as one pitch, two pitches, three. Dividing each gap by its nearest
+ * whole number of pitches recovers the true spacing from a page where
+ * half the lines are obscured, and the ladder is then rebuilt complete.
+ *
+ * Returns null when the page has too few printed lines to fit a pitch —
+ * plain paper, or a page ruled only by hand — and the caller falls back
+ * to the ink-valley method.
+ */
+export function findRuledRows(
+  bin: Binary,
+  left: number,
+  right: number,
+  opts: { minShare?: number; top?: number; bottom?: number } = {},
+): { rows: Rect[]; lines: number[]; pitch: number } | null {
+  const width = right - left;
+  if (width < 40) return null;
+  const yFrom = Math.max(0, opts.top ?? 0);
+  const yTo = Math.min(bin.height, opts.bottom ?? bin.height);
+  if (yTo - yFrom < 40) return null;
+  const closeGap = Math.max(4, Math.round(width / 90));
+  const minRun = width * (opts.minShare ?? 0.45);
+
+  // Longest horizontal run on each scanline, small gaps closed so that a
+  // word sitting on the line does not cut it in two.
+  const hits: { y: number; run: number }[] = [];
+  for (let y = yFrom; y < yTo; y++) {
+    const row = y * bin.width;
+    let cur = 0;
+    let gap = 0;
+    let best = 0;
+    for (let x = left; x < right; x++) {
+      if (bin.data[row + x]) { cur += gap + 1; gap = 0; if (cur > best) best = cur; }
+      else { gap++; if (gap > closeGap) { cur = 0; gap = 0; } }
+    }
+    if (best >= minRun) hits.push({ y, run: best });
+  }
+  if (hits.length < 4) return null;
+
+  // One line is several scanlines thick; keep the strongest of each band.
+  const lines: number[] = [];
+  let band: { y: number; run: number } = hits[0];
+  for (let i = 1; i <= hits.length; i++) {
+    const h = hits[i];
+    if (h && h.y - hits[i - 1].y <= 4) { if (h.run > band.run) band = h; continue; }
+    lines.push(band.y);
+    if (h) band = h;
+  }
+  if (lines.length < 4) return null;
+
+  const gaps: number[] = [];
+  for (let i = 1; i < lines.length; i++) gaps.push(lines[i] - lines[i - 1]);
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const baseline = sorted[Math.floor(sorted.length * 0.25)];
+  if (!baseline || baseline < 8) return null;
+
+  const unit: number[] = [];
+  for (const g of gaps) {
+    const k = Math.round(g / baseline);
+    if (k >= 1 && k <= 8 && Math.abs(g / k - baseline) < baseline * 0.35) unit.push(g / k);
+  }
+  if (unit.length < 3) return null;
+  unit.sort((a, b) => a - b);
+  const pitch = unit[Math.floor(unit.length / 2)];
+  if (pitch < 8) return null;
+
+  // Rebuild the ladder across the WHOLE table, not just the span of the
+  // lines we happened to detect, snapping to a real line where there is
+  // one and stepping by the pitch where there is not.
+  //
+  // Extending backwards matters as much as forwards. A line under a
+  // heavily written row is broken into short pieces by the writing
+  // itself, so the busiest rows — the ones at the top of a day's
+  // trading — are exactly the lines least likely to be detected. On the
+  // first real page the first six written rows were all missing for
+  // this reason and the table appeared to start a third of the way
+  // down. The pitch is known from the clean lines lower down; there is
+  // no reason to let an undetected line hide a row that the pitch can
+  // place perfectly well.
+  const snap = (y: number): number => {
+    let best = y;
+    let bestD = pitch * 0.3;
+    for (const l of lines) {
+      const d = Math.abs(l - y);
+      if (d < bestD) { bestD = d; best = l; }
+    }
+    return Math.round(best);
+  };
+  const ladder: number[] = [];
+  for (let y = lines[0] - pitch; y >= yFrom - pitch * 0.5; y -= pitch) ladder.unshift(snap(y));
+  for (let y = lines[0]; y <= yTo + pitch * 0.5; y += pitch) ladder.push(snap(y));
+  if (ladder.length < 3) return null;
+
+  // Inset enough to leave the PRINTED LINE outside the row.
+  //
+  // At 6% of the pitch the band still contained the diary's own rule,
+  // which is ink straight across every cell in the row — the two tick
+  // columns included. hasMark then saw a "mark" in the Cash column of
+  // every row, read.ts correctly treated online+cash as a contradiction
+  // rather than a sum, and the payment came back null on fourteen rows
+  // out of seventeen. The line is a few pixels thick and the ladder can
+  // sit a pixel or two off it, so the inset has to clear both.
+  const inset = Math.max(3, Math.round(pitch * 0.14));
+  const rows: Rect[] = [];
+  for (let i = 0; i < ladder.length - 1; i++) {
+    const y0 = ladder[i] + inset;
+    const y1 = ladder[i + 1] - inset;
+    if (y1 - y0 < 6) continue;
+    rows.push({ x: left, y: y0, width, height: y1 - y0 });
+  }
+  return { rows, lines, pitch };
+}
+
+/**
+ * How far down the page the table actually runs.
+ *
+ * The ladder of printed lines does not know where the table starts: a
+ * diary page has a printed calendar, a date and a masthead above it,
+ * and the first real photograph put nine phantom rows up there before
+ * the first item — the ladder had simply extrapolated its pitch over
+ * the header.
+ *
+ * The ruled COLUMNS are the honest boundary. They are drawn by hand, in
+ * one stroke, from the top of the table to the bottom, so the span over
+ * which they carry ink is the span the table occupies. Taking the
+ * median across rules keeps one short or overrun stroke from deciding
+ * it alone.
+ */
+export function tableVerticalExtent(
+  bin: Binary,
+  rules: number[],
+): { top: number; bottom: number } {
+  const tops: number[] = [];
+  const bottoms: number[] = [];
+  // Gaps this small are the pen lifting or the paper's texture; a break
+  // longer than this means the stroke has genuinely ended.
+  const closeGap = Math.max(8, Math.round(bin.height / 60));
+
+  for (const x of rules) {
+    // The LONGEST CONTIGUOUS run, not the first and last ink.
+    //
+    // First-to-last was the obvious thing and it was useless: a diary
+    // page has a printed calendar, a masthead and a shadow across the
+    // top, so nearly every column has some ink near y=0. Measured that
+    // way all seven rules "ran" from y~10 to y~1270, the extent was the
+    // whole image, and the clip did nothing at all.
+    let best = 0;
+    let bestStart = -1;
+    let start = -1;
+    let last = -1;
+    let gap = 0;
+    for (let y = 0; y < bin.height; y++) {
+      if (bin.data[y * bin.width + x]) {
+        if (start < 0) start = y;
+        last = y;
+        gap = 0;
+      } else if (start >= 0) {
+        gap++;
+        if (gap > closeGap) {
+          if (last - start > best) { best = last - start; bestStart = start; }
+          start = -1;
+          gap = 0;
+        }
+      }
+    }
+    if (start >= 0 && last - start > best) { best = last - start; bestStart = start; }
+    if (bestStart >= 0 && best > bin.height * 0.2) { tops.push(bestStart); bottoms.push(bestStart + best); }
+  }
+
+  if (!tops.length) return { top: 0, bottom: bin.height };
+  const mid = (a: number[]) => { const v = [...a].sort((p, q) => p - q); return v[Math.floor(v.length / 2)]; };
+  return { top: mid(tops), bottom: mid(bottoms) };
+}
+
 export function findGrid(
   gray: Gray,
   opts: { expectedColumns?: number } = {},
@@ -327,8 +579,66 @@ export function findGrid(
   const straight = rotateGray(gray, skew);
   const bin = binarize(straight);
 
-  const columnRules = findColumnRules(bin);
-  const rows = columnRules.length >= 2 ? findRows(bin, columnRules) : [];
+  const columnRules = withTableEdges(bin, findColumnRules(bin));
+  // Prefer the page's own printed rules; fall back to ink valleys for a
+  // page that has none. See findRuledRows for why the printed line wins.
+  const extent =
+    columnRules.length >= 2 ? tableVerticalExtent(bin, columnRules) : { top: 0, bottom: bin.height };
+  const ruled =
+    columnRules.length >= 2
+      ? findRuledRows(bin, columnRules[0], columnRules[columnRules.length - 1], {
+          top: extent.top,
+          bottom: extent.bottom,
+        })
+      : null;
+  let rows = ruled
+    ? ruled.rows
+    : columnRules.length >= 2
+      ? findRows(bin, columnRules)
+      : [];
+
+  if (ruled && columnRules.length >= 2) {
+    // Clip to where the ruled columns actually run, then drop the blank
+    // tail. Without the clip the pitch runs up over the diary's printed
+    // calendar and invents rows above the table; without the blank drop
+    // the admin is handed every unused line to the bottom of the page.
+    rows = rows.filter((r) => r.y >= extent.top - 2 && r.y + r.height <= extent.bottom + 2);
+    const margin = Math.max(2, Math.round(bin.width / 300));
+    const firstMid = Math.min(1, columnRules.length - 2);
+    const lastMid = Math.max(firstMid + 1, columnRules.length - 3);
+    rows = rows.filter((r) => {
+      // Judge "written on" by the MIDDLE columns' interiors.
+      //
+      // Which columns: never the outermost. The first holds the page's
+      // left edge — a shadow with ink on every row — and the diary's
+      // printed hour markers down the margin; the last two are the
+      // payment ticks, and a tick beside nothing is not a transaction.
+      // What no blank line ever carries is a quantity and a price.
+      //
+      // Interiors, not the whole band: the ruled columns themselves run
+      // through every row, blank ones included, and that ink alone put
+      // an empty line at 3-5% against a written line's 7-17% — a real
+      // gap, but far too close to put a threshold between. Skipping a
+      // margin either side of each rule drops a blank row to near zero
+      // and leaves the decision uncontested.
+      let ink = 0;
+      let area = 0;
+      for (let c = firstMid; c < lastMid; c++) {
+        const x0 = columnRules[c] + margin;
+        const x1 = columnRules[c + 1] - margin;
+        if (x1 <= x0) continue;
+        area += (x1 - x0) * r.height;
+        for (let y = r.y; y < r.y + r.height; y++) {
+          const base = y * bin.width;
+          for (let x = x0; x < x1; x++) if (bin.data[base + x]) ink++;
+        }
+      }
+      // Measured on the first real page: written rows land at 7-17% of
+      // the interior area, blank ones at 0.01-2.7%. 4% sits in the gap
+      // with room on both sides.
+      return area > 0 && ink > area * 0.04;
+    });
+  }
 
   let warning: string | null = null;
   const expected = opts.expectedColumns ?? 0;

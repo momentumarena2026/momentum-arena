@@ -17,8 +17,10 @@ import assert from "node:assert/strict";
 
 import {
   binarize,
+  cropBinary,
   inkBounds,
   hasMark,
+  markStrength,
   inkDensity,
   resampleToGrid,
   type Gray,
@@ -28,8 +30,10 @@ import {
   findColumnRules,
   findGrid,
   findRows,
+  rotateGray,
   rowCells,
 } from "../lib/cafe-register/grid";
+import { assignRoles } from "../lib/cafe-register/read";
 import {
   classify,
   computeSignature,
@@ -88,11 +92,17 @@ function word(img: Gray, x: number, y: number, w: number, h: number, seed: numbe
 }
 
 /** A tick: a short diagonal, like a pen check mark. */
-function tick(img: Gray, x: number, y: number, size: number) {
+// A tick drawn the way a ballpoint actually draws one: the stroke
+// thickens with the size of the gesture. At a flat two pixels this
+// helper produced a hairline carrying about as much ink as the row is
+// tall, where a real tick on a photographed page carries ten times
+// that — so a threshold tuned to the fixture let the printed rule's
+// bleed through as a "mark". The fixture was the unrealistic part.
+function tick(img: Gray, x: number, y: number, size: number, thickness = Math.max(2, Math.round(size / 4))) {
   for (let i = 0; i < size; i++) {
     const px = x + i;
     const py = y + (i < size / 3 ? i : Math.round(size / 3 - (i - size / 3) * 0.8));
-    for (let t = 0; t < 2; t++) {
+    for (let t = 0; t < thickness; t++) {
       if (px < img.width && py + t < img.height && px >= 0 && py + t >= 0) {
         img.data[(py + t) * img.width + px] = 35;
       }
@@ -178,8 +188,9 @@ test("the same tick registers in a narrow column and a wide one", () => {
   const row = 26;
   const narrow = page(34, row);
   const wide = page(130, row);
-  tick(narrow, 10, 7, 13);
-  tick(wide, 10, 7, 13);
+  // Sized to the row, as a tick on a real page is.
+  tick(narrow, 4, 5, 26);
+  tick(wide, 4, 5, 26);
 
   const narrowBox = { x: 0, y: 0, width: 34, height: row };
   const wideBox = { x: 0, y: 0, width: 130, height: row };
@@ -275,8 +286,35 @@ test("skew is estimated and corrected", () => {
       }
     }
   }
+  // The shear above moves content RIGHT as y grows, so the page leans
+  // by +deg and estimateSkew must say +deg — the tilt the page HAS, in
+  // the same convention rotateGray takes to undo it.
   const est = estimateSkew(binarize(sheared));
-  assert.ok(Math.abs(est + deg) < 0.7, `estimated ${est}, expected about ${-deg}`);
+  assert.ok(Math.abs(est - deg) < 0.7, `estimated ${est}, expected about ${deg}`);
+
+  // And the property that actually matters, which the sign assertion
+  // above cannot check on its own: feeding the estimate to rotateGray
+  // STRAIGHTENS the page. The two functions used opposite conventions
+  // and findGrid passed one into the other, so every real photograph
+  // was rotated the wrong way and its skew doubled. A drawn page has
+  // no skew to get backwards, so nothing here caught it until a real
+  // one arrived.
+  const fixed = binarize(rotateGray(sheared, est));
+  assert.ok(
+    Math.abs(estimateSkew(fixed)) < 0.5,
+    `rotating by the estimate should straighten the page, left ${estimateSkew(fixed)}`,
+  );
+  // Concretely, on this fixture: the straight page shows 7 rules, the
+  // sheared one shows 0 — two degrees is enough to destroy column
+  // detection outright — and rotating by the estimate brings all 7
+  // back. Correcting the wrong way lands further from straight than
+  // doing nothing, which is what production was doing.
+  const straightCount = findColumnRules(binarize(straight)).length;
+  const shearedCount = findColumnRules(binarize(sheared)).length;
+  assert.ok(
+    findColumnRules(fixed).length >= straightCount,
+    `straightening must recover the rules: straight ${straightCount}, sheared ${shearedCount}, fixed ${findColumnRules(fixed).length}`,
+  );
 });
 
 test("findGrid warns rather than throwing when the page is not a table", () => {
@@ -371,6 +409,160 @@ test("a blank frame still nominates no rules", () => {
   const blank = page(1200, 900);
   blank.data.fill(240);
   assert.ok(findColumnRules(binarize(blank)).length < 3);
+});
+
+
+// ── What the first real photograph broke ────────────────────────────
+//
+// Everything below is pinned by a page that the reader actually failed
+// on, not by one invented to pass. A printed diary is not the clean
+// drawn table the fixtures above assume: it has a masthead and a
+// calendar above the table, its rows are separated by PRINTED rules
+// rather than by white space, the writer rules only the lines BETWEEN
+// the columns and lets the page edge close the ends, and the ticks are
+// drawn with a flourish that crosses into the next column.
+
+function hline(img: Gray, y: number, x0: number, x1: number, value = 90, thick = 2) {
+  for (let t = 0; t < thick; t++) {
+    const yy = y + t;
+    if (yy < 0 || yy >= img.height) continue;
+    for (let x = x0; x < x1; x++) img.data[yy * img.width + x] = value;
+  }
+}
+
+/**
+ * A page out of a printed daily diary, photographed with its margins.
+ *
+ * `obscure` is how many of the written rows have handwriting heavy
+ * enough to break the printed line underneath into short pieces —
+ * which is what hid the first six rows of the real page.
+ */
+function diaryPage(opts: { obscure?: number } = {}): { img: Gray; written: number } {
+  const w = 986;
+  const h = 1280;
+  const img = page(w, h);
+  const top = 320;
+  const pitch = 40;
+  const written = 17;
+  const obscure = opts.obscure ?? 6;
+
+  // A masthead and a printed calendar grid above the table. This is the
+  // part that invented nine phantom rows when the ladder was free to
+  // extrapolate over it, and that offered five fake "columns" of its
+  // own to the rule detector.
+  hline(img, 130, 0, w, 40, 14);
+  for (let i = 0; i < 7; i++) {
+    for (let r = 0; r < 5; r++) word(img, 90 + i * 32, 200 + r * 16, 18, 10, 7 + i * r);
+  }
+  word(img, 700, 196, 110, 22, 31);
+
+  // Five ruled columns for six fields: the writer rules the lines
+  // BETWEEN them and lets the page edges close the table.
+  const rules = [330, 455, 580, 752, 880];
+  for (const x of rules) vline(img, x, top, h - 20, 30, 3);
+  // The page's own edges, which is all that bounds Item and Cash.
+  vline(img, 16, top, h - 20, 60, 3);
+  vline(img, 968, top, h - 20, 60, 3);
+
+  // Printed row rules all the way down, written-on rows first.
+  for (let i = 0; i <= 23; i++) hline(img, top + i * pitch, 16, 968, 95, 2);
+
+  for (let r = 0; r < written; r++) {
+    const y = top + r * pitch + 6;
+    word(img, 40, y, 240, 26, 100 + r);
+    word(img, 360, y, 20, 26, 7);
+    word(img, 480, y, 70, 26, 200 + r);
+    word(img, 600, y, 120, 26, 300 + r);
+    // The tick, spilling past the rule into the Cash column the way a
+    // real one does.
+    tick(img, 770, y + 4, 120, 4);
+    if (r < obscure) {
+      // Heavy writing sitting ON the line below, breaking it up.
+      word(img, 60, y + 20, 250, 22, 400 + r);
+      word(img, 480, y + 20, 90, 22, 500 + r);
+    }
+  }
+  return { img, written };
+}
+
+test("a printed diary page: six columns, and only the written rows", () => {
+  const { img, written } = diaryPage();
+  const { grid } = findGrid(img, { expectedColumns: 6 });
+
+  // Five pen rules plus the two page edges. Without the edges the Item
+  // and Cash columns simply vanished — the thing bought and half the
+  // payment — because cells are built BETWEEN consecutive rules.
+  assert.equal(grid.columnRules.length, 7, `rules: ${grid.columnRules.join(",")}`);
+  assert.equal(grid.warning, null);
+
+  // Exactly the written rows — nothing from the masthead above, and
+  // none of the unused ruled lines below. (This fixture draws no
+  // column-heading row; the real page has one and it comes back as an
+  // ordinary row, which is right: the admin can see what it is.)
+  assert.equal(grid.rows.length, written, `rows: ${grid.rows.length}`);
+  assert.ok(grid.rows[0].y > 300, `rows must start at the table, not the masthead (${grid.rows[0].y})`);
+});
+
+test("rows survive handwriting that covers the printed line", () => {
+  // The real failure: the busiest rows are exactly the ones whose
+  // printed rule is broken by the writing, so they are the least likely
+  // to be detected. The pitch is known from the clean lines lower down,
+  // and the ladder must be extended BACK over the obscured ones.
+  for (const obscure of [0, 6, 12]) {
+    const { img, written } = diaryPage({ obscure });
+    const { grid } = findGrid(img, { expectedColumns: 6 });
+    assert.equal(
+      grid.rows.length,
+      written,
+      `with ${obscure} obscured lines the page still has ${written} rows, got ${grid.rows.length}`,
+    );
+  }
+});
+
+test("a tick spilling across the rule does not void the payment", () => {
+  // A tick drawn with a flourish puts ink in the next column too, so
+  // both columns answer "marked". Treating that as a contradiction
+  // threw away the payment method on fourteen rows of seventeen. The
+  // columns are compared, and a column carrying twice the other's ink
+  // has plainly won.
+  const { img } = diaryPage();
+  const { grid, binary } = findGrid(img, { expectedColumns: 6 });
+  const roles = assignRoles(grid.columnRules.length - 1);
+  const online = roles.indexOf("online");
+  const cash = roles.indexOf("cash");
+  assert.ok(online >= 0 && cash >= 0, `roles: ${roles.join(",")}`);
+
+  let decided = 0;
+  for (const row of grid.rows.slice(1)) {
+    const cells = rowCells(grid, row);
+    const a = markStrength(binary, cells[online]);
+    const b = markStrength(binary, cells[cash]);
+    if (a >= b * 2) decided++;
+  }
+  assert.ok(
+    decided >= grid.rows.length - 2,
+    `the online tick should win nearly every row, won ${decided} of ${grid.rows.length - 1}`,
+  );
+});
+
+test("the printed rule is left outside the row band", () => {
+  // The bands used to include the diary's own rule, which is ink
+  // straight across every cell — the tick columns included — so every
+  // row looked ticked in both.
+  const { img } = diaryPage();
+  const { grid, binary } = findGrid(img, { expectedColumns: 6 });
+  const roles = assignRoles(grid.columnRules.length - 1);
+  const cash = roles.indexOf("cash");
+  // The LAST rows are blank on this page below the written ones; take a
+  // cell from a written row's cash column, which holds only spill.
+  const blankish = rowCells(grid, grid.rows[grid.rows.length - 1])[cash];
+  const sub = cropBinary(binary, blankish);
+  let ink = 0;
+  for (const v of sub.data) ink += v;
+  assert.ok(
+    ink < blankish.width * 3,
+    `a cash cell with no tick of its own should be nearly empty, had ${ink}`,
+  );
 });
 
 // ── Signatures ──────────────────────────────────────────────────────
