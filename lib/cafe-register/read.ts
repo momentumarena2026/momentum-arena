@@ -160,11 +160,35 @@ export async function readRegisterPage(
   const base64 = imageDataUrl.includes(",") ? imageDataUrl.split(",")[1] : imageDataUrl;
   if (!base64) return empty("No image was received.");
 
-  let gray: Gray;
+  // ── Loading sharp and decoding are SEPARATE failures ──────────────
+  //
+  // They were one try/catch, and that cost a live deployment. sharp's
+  // native addon has to be named per-route in next.config.ts
+  // (outputFileTracingIncludes) or Vercel's tracer leaves the linux
+  // binary out of the bundle; this route was not listed, the import
+  // threw, and the catch reported "That file could not be opened as an
+  // image." The admin reasonably concluded their photograph was bad.
+  //
+  // That is the SAME conflation that hid the retired Groq model for
+  // three months on this very screen — a provider or deployment fault
+  // worded as a user fault, with nothing logged because the catch
+  // swallowed it. Hence: two catches, two messages, and a console.error
+  // in both so the next one shows up in runtime logs instead of being
+  // invisible.
   type SharpFn = (typeof import("sharp"))["default"];
   let sharpFn: SharpFn;
   try {
     sharpFn = (await import("sharp")).default;
+  } catch (e) {
+    console.error("[cafe-register] sharp failed to load", e);
+    return empty(
+      "The image library is missing from this deployment — this is not your photo. " +
+        "sharp must be listed for this route in next.config.ts under outputFileTracingIncludes.",
+    );
+  }
+
+  let gray: Gray;
+  try {
     const { data, info } = await sharpFn(Buffer.from(base64, "base64"))
       // EXIF orientation first. A phone photograph is very often stored
       // sideways with a rotation flag, and every geometric rule below
@@ -177,8 +201,12 @@ export async function readRegisterPage(
       .raw()
       .toBuffer({ resolveWithObject: true });
     gray = { data: new Uint8Array(data), width: info.width, height: info.height };
-  } catch {
-    return empty("That file could not be opened as an image.");
+  } catch (e) {
+    console.error("[cafe-register] could not decode the upload", e);
+    return empty(
+      "That file could not be opened as an image. If it came from an iPhone it may be HEIC — " +
+        "try sharing it as JPEG.",
+    );
   }
 
   // Geometry, on the straightened page.

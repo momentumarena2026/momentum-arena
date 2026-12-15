@@ -1191,6 +1191,39 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+41. **A route that imports sharp must be named in
+    `outputFileTracingIncludes`, and "it works locally" proves
+    nothing.** The globs are linux-only, so they match NOTHING on a
+    macOS build and everything on Vercel — a local build and a local
+    test suite both pass with the route missing from the list. The
+    block already said "add a route here whenever it imports sharp"
+    and the register reader was shipped to production without doing
+    it, so `await import("sharp")` threw on the live function.
+
+    To verify a key rather than hope, temporarily add
+    `./node_modules/@img/sharp-darwin-arm64/**` to that route's entry,
+    rebuild, and count `sharp-darwin-arm64` paths in the route's
+    `.next/**/*.nft.json`: auto-tracing alone gives 3, a matching key
+    gives 9. A key that does not match a real route name is silent, so
+    this is the only cheap proof. For a SERVER ACTION the key is the
+    PAGE's route (`/admin/cafe-register`), with no route-group
+    parentheses.
+
+    Two latent cases were found the same way and fixed:
+    `/api/admin/tournaments/team-logo-upload` and its mobile twin had
+    imported sharp while unlisted since they were written.
+
+    It also repeated gotcha 39's lesson in a new place: one try/catch
+    wrapped BOTH the sharp import and the decode, so a deployment
+    fault was reported as "That file could not be opened as an image."
+    and the catch swallowed the real error, leaving nothing in the
+    runtime logs to find. Separate catches, separate wording, and a
+    `console.error` in both.
+
+    Related: server actions were on Next's 1 MB default body limit,
+    which a photographed page sits right on top of — some phones would
+    have worked and others not, with no pattern. Now 6 MB.
+
 40. **On this cafe menu the written PRICE identifies an item and the
     handwriting cannot.** Four names exist at more than one price as
     separate rows — Sprite and Thums Up at ₹20/₹50/₹85, Fanta at two,
