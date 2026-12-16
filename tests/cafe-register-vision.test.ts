@@ -32,6 +32,7 @@ import {
   findRows,
   rotateGray,
   rowCells,
+  dropShortRows,
 } from "../lib/cafe-register/grid";
 import { assignRoles } from "../lib/cafe-register/read";
 import {
@@ -831,4 +832,69 @@ test("a loosely-read price snaps only when the nearest is clearly nearest", () =
   assert.equal(snapPrice(MENU, 55), null);
   assert.equal(snapPrice(MENU, null), null);
   assert.equal(snapPrice(MENU, -3), null);
+});
+
+// ---------------------------------------------------------------------------
+// Dropping the phantom rows a quiet page invents.
+//
+// These heights are not invented: they were measured from the reader's
+// own output on real register photographs out of the shop's WhatsApp
+// group, which is why the numbers are untidy. Holding the measurement
+// is the point — a fixture drawn to suit the rule would agree with it
+// by construction and catch nothing.
+// ---------------------------------------------------------------------------
+
+test("a quiet day: the phantom bands go, the three sales stay", () => {
+  // 9 December 2026. Three sales, and four bands the ink-valley
+  // fallback found straddling the printed rules down the empty page.
+  const rows = [8, 10, 11, 14, 33, 35, 38].map((height, i) => ({ height, id: i }));
+  const kept = dropShortRows(rows);
+  assert.deepEqual(
+    kept.map((r) => r.height),
+    [33, 35, 38],
+    "only the full-height rows survive",
+  );
+});
+
+test("a quiet day where the phantoms outnumber the sales", () => {
+  // The case that rules out the median. Here four phantoms sit against
+  // three real rows, so the median height (14) IS a phantom: grading
+  // rows against it keeps every one of them.
+  const rows = [8, 10, 11, 14, 33, 35, 38].map((height) => ({ height }));
+  const heights = rows.map((r) => r.height).sort((a, b) => a - b);
+  const median = heights[Math.floor(heights.length / 2)];
+  assert.equal(median, 14, "the median really is a phantom's height");
+  assert.equal(
+    rows.filter((r) => r.height >= median * 0.6).length,
+    6,
+    "a median-based filter would have kept six of the seven",
+  );
+  assert.equal(dropShortRows(rows).length, 3, "the percentile keeps three");
+});
+
+test("a second quiet page, measured the same way", () => {
+  // 25 November 2026: a heading row and four sales, with three
+  // phantoms below them.
+  const rows = [16, 19, 21, 33, 35, 35, 38, 39].map((height) => ({ height }));
+  assert.deepEqual(
+    dropShortRows(rows).map((r) => r.height),
+    [33, 35, 35, 38, 39],
+    "the heading row and four sales",
+  );
+});
+
+test("a busy page is left alone", () => {
+  // The guard against over-correcting. When every row is real the
+  // filter must be a no-op however many rows there are — 12 December
+  // read 18 uniform rows and must still read 18.
+  const rows = Array.from({ length: 18 }, (_, i) => ({ height: 34 + (i % 3) }));
+  assert.equal(dropShortRows(rows).length, 18, "nothing dropped from a full page");
+});
+
+test("too few rows to judge a pitch, so none are dropped", () => {
+  // Two rows cannot establish what a full row looks like, and a day
+  // with one sale is real. Losing it would be worse than keeping a
+  // phantom, so the filter stands aside.
+  const rows = [{ height: 9 }, { height: 36 }];
+  assert.equal(dropShortRows(rows).length, 2, "left untouched");
 });

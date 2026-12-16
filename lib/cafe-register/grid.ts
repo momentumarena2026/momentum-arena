@@ -570,6 +570,36 @@ export function tableVerticalExtent(
   return { top: mid(tops), bottom: mid(bottoms) };
 }
 
+/**
+ * Drop bands too short to be a line of the book.
+ *
+ * A register's rows are one ruled pitch tall and all alike, so the page's
+ * own row heights give the pitch, measured rather than assumed. The
+ * ink-valley fallback does not know that: over the empty half of a quiet
+ * page the only ink left is the printed rules themselves, and it returns a
+ * band straddling each one. On a real 9 December page with three sales
+ * those came back 8-21px tall beside real rows of 33-39px.
+ *
+ * Height is the discriminator and density is not, which is worth stating
+ * because the obvious guard fails: those phantom bands measured 15-26%
+ * interior ink against the real rows' 13-21% — i.e. DENSER, because a band
+ * hugging a printed rule is mostly rule. No ink threshold could separate them.
+ *
+ * The statistic is the 75th percentile and NOT the median, which is the
+ * obvious choice and quietly fails: on a quiet page the phantoms OUTNUMBER
+ * the real rows (seven bands for three sales), so they drag the median down
+ * to their own size and the filter grades them against themselves. An upper
+ * percentile is safe here for a reason specific to this defect — a phantom
+ * band is only ever SHORTER than a true row, never taller, so the tall end
+ * of the distribution is all genuine however many phantoms there are.
+ */
+export function dropShortRows<T extends { height: number }>(rows: T[]): T[] {
+  if (rows.length < 3) return rows;
+  const heights = rows.map((r) => r.height).sort((a, b) => a - b);
+  const pitch = heights[Math.floor(heights.length * 0.75)];
+  return rows.filter((r) => r.height >= pitch * 0.6);
+}
+
 export function findGrid(
   gray: Gray,
   opts: { expectedColumns?: number } = {},
@@ -597,47 +627,72 @@ export function findGrid(
       ? findRows(bin, columnRules)
       : [];
 
-  if (ruled && columnRules.length >= 2) {
+  // Guard every page, but with the guard its row-finder actually needs.
+  //
+  // These ran only when the printed-line ladder succeeded, leaving the
+  // fallback — the path taken by exactly the pages the ladder cannot read —
+  // with no protection at all; a quiet day with three sales came back with
+  // rows spanning the whole photograph. But the two paths fail in opposite
+  // directions, so they do not want the same guard:
+  //
+  //   The LADDER extrapolates a pitch across the table and so invents rows
+  //   on lines nobody wrote on. Its failure is empty rows, and only an ink
+  //   test finds those.
+  //
+  //   The FALLBACK hunts ink valleys, so it never emits a row where there is
+  //   no ink and needs no ink test. What it emits instead is a thin band
+  //   hugging each printed rule. Its failure is short rows, and only a
+  //   height test finds those.
+  //
+  // Giving the fallback the ink test as well is not harmless caution: it
+  // deleted ten of twelve REAL rows off a sparsely-written page, because a
+  // row holding a one-digit quantity and a two-digit price carries less ink
+  // than the 4% threshold a densely-written page was calibrated on. A guard
+  // aimed at the wrong failure mode does not sit there idle; it throws away
+  // sales.
+  if (columnRules.length >= 2) {
     // Clip to where the ruled columns actually run, then drop the blank
     // tail. Without the clip the pitch runs up over the diary's printed
     // calendar and invents rows above the table; without the blank drop
     // the admin is handed every unused line to the bottom of the page.
     rows = rows.filter((r) => r.y >= extent.top - 2 && r.y + r.height <= extent.bottom + 2);
+    rows = dropShortRows(rows);
     const margin = Math.max(2, Math.round(bin.width / 300));
     const firstMid = Math.min(1, columnRules.length - 2);
     const lastMid = Math.max(firstMid + 1, columnRules.length - 3);
-    rows = rows.filter((r) => {
-      // Judge "written on" by the MIDDLE columns' interiors.
-      //
-      // Which columns: never the outermost. The first holds the page's
-      // left edge — a shadow with ink on every row — and the diary's
-      // printed hour markers down the margin; the last two are the
-      // payment ticks, and a tick beside nothing is not a transaction.
-      // What no blank line ever carries is a quantity and a price.
-      //
-      // Interiors, not the whole band: the ruled columns themselves run
-      // through every row, blank ones included, and that ink alone put
-      // an empty line at 3-5% against a written line's 7-17% — a real
-      // gap, but far too close to put a threshold between. Skipping a
-      // margin either side of each rule drops a blank row to near zero
-      // and leaves the decision uncontested.
-      let ink = 0;
-      let area = 0;
-      for (let c = firstMid; c < lastMid; c++) {
-        const x0 = columnRules[c] + margin;
-        const x1 = columnRules[c + 1] - margin;
-        if (x1 <= x0) continue;
-        area += (x1 - x0) * r.height;
-        for (let y = r.y; y < r.y + r.height; y++) {
-          const base = y * bin.width;
-          for (let x = x0; x < x1; x++) if (bin.data[base + x]) ink++;
+    if (ruled)
+      rows = rows.filter((r) => {
+          // Judge "written on" by the MIDDLE columns' interiors.
+        //
+        // Which columns: never the outermost. The first holds the page's
+        // left edge — a shadow with ink on every row — and the diary's
+        // printed hour markers down the margin; the last two are the
+        // payment ticks, and a tick beside nothing is not a transaction.
+        // What no blank line ever carries is a quantity and a price.
+        //
+        // Interiors, not the whole band: the ruled columns themselves run
+        // through every row, blank ones included, and that ink alone put
+        // an empty line at 3-5% against a written line's 7-17% — a real
+        // gap, but far too close to put a threshold between. Skipping a
+        // margin either side of each rule drops a blank row to near zero
+        // and leaves the decision uncontested.
+        let ink = 0;
+        let area = 0;
+        for (let c = firstMid; c < lastMid; c++) {
+          const x0 = columnRules[c] + margin;
+          const x1 = columnRules[c + 1] - margin;
+          if (x1 <= x0) continue;
+          area += (x1 - x0) * r.height;
+          for (let y = r.y; y < r.y + r.height; y++) {
+            const base = y * bin.width;
+            for (let x = x0; x < x1; x++) if (bin.data[base + x]) ink++;
+          }
         }
-      }
-      // Measured on the first real page: written rows land at 7-17% of
-      // the interior area, blank ones at 0.01-2.7%. 4% sits in the gap
-      // with room on both sides.
-      return area > 0 && ink > area * 0.04;
-    });
+        // Measured on the first real page: written rows land at 7-17% of
+        // the interior area, blank ones at 0.01-2.7%. 4% sits in the gap
+        // with room on both sides.
+        return area > 0 && ink > area * 0.04;
+      });
   }
 
   let warning: string | null = null;
