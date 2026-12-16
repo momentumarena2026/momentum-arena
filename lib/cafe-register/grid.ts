@@ -600,6 +600,111 @@ export function dropShortRows<T extends { height: number }>(rows: T[]): T[] {
   return rows.filter((r) => r.height >= pitch * 0.6);
 }
 
+/**
+ * Keep the table's own block of rows and drop anything stranded away
+ * from it.
+ *
+ * A register's lines are consecutive at one pitch; the table is a
+ * block, not a scatter. What is NOT part of it is the stray band the
+ * reader finds further down the sheet — the printed word "Notes", a
+ * heavy show-through from the facing page — which survives an ink or
+ * darkness test perfectly well because it genuinely is ink. It is
+ * excluded by WHERE it is, not by how dark it is: on one page the
+ * straggler sat 234px below the last sale on a 39px pitch.
+ *
+ * The run is chosen by total height rather than by row count, so a
+ * couple of spurious bands packed together can never outvote the real
+ * table.
+ */
+export function keepContiguousRun<T extends { y: number; height: number }>(rows: T[]): T[] {
+  if (rows.length < 3) return rows;
+  const sorted = [...rows].sort((a, b) => a.y - b.y);
+  const gaps: number[] = [];
+  for (let i = 1; i < sorted.length; i++) gaps.push(sorted[i].y - sorted[i - 1].y);
+  const pitch = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+  if (!pitch || pitch <= 0) return rows;
+
+  const limit = pitch * 1.8;
+  let bestStart = 0;
+  let bestEnd = 0;
+  let bestSpan = -1;
+  let start = 0;
+  for (let i = 1; i <= sorted.length; i++) {
+    if (i === sorted.length || gaps[i - 1] > limit) {
+      let span = 0;
+      for (let k = start; k < i; k++) span += sorted[k].height;
+      if (span > bestSpan) {
+        bestSpan = span;
+        bestStart = start;
+        bestEnd = i;
+      }
+      start = i;
+    }
+  }
+  return sorted.slice(bestStart, bestEnd);
+}
+
+/**
+ * Does this row have something written in its ITEM cell?
+ *
+ * Judged on the GREY image and never on the binary one, which is the
+ * whole point. A local-mean threshold has nothing to lock onto over an
+ * empty part of the page, so it turns paper texture into roughly half
+ * ink — on one real page the BLANK rows measured 15-20% binary ink
+ * against the written rows' 12-16%, i.e. the signal ran BACKWARDS.
+ * Every threshold over binary ink was reading noise.
+ *
+ * Grey darkness has no such failure: a pen stroke is genuinely darker
+ * than the paper around it and texture is not. "Darker" is measured
+ * against this page's own paper level — the 75th-percentile grey inside
+ * the item column — so a dim photo and a bright one are judged alike
+ * and the remaining threshold is just "how much of the cell is pen",
+ * which really is comparable between pages.
+ *
+ * The ITEM column, not the middle ones. Every real sale has an item
+ * name; nothing else on the line is as reliable (a quantity can be a
+ * single stroke, a price can be left blank, a tick can be a smudge).
+ * It is inset by a tenth of its width so that neither the page-edge
+ * shadow nor the ruled line itself is inside the measurement.
+ *
+ * Measured over real pages: written rows 2.27-22.7% of the cell, blank
+ * rows 0.00-0.70%. 1% sits in that gap with margin both ways, and the
+ * optimum is flat — every threshold from 0.3% to 1.5% returns exactly
+ * the right row count on all four pages counted by eye, which is the
+ * sign that the signal is real and not a tuned constant.
+ *
+ * Where the item column is unreadable — a photo so dark that even its
+ * blank rows read 36% — every row passes. That is the right way to
+ * fail: this is allowed to drop an empty line, never a sale.
+ */
+function hasWrittenItem(gray: Gray, rules: number[], row: Rect): boolean {
+  if (rules.length < 2) return true;
+  const inset = Math.round((rules[1] - rules[0]) * 0.1);
+  const x0 = rules[0] + inset;
+  const x1 = rules[1] - inset;
+  if (x1 - x0 < 4) return true;
+
+  const sample: number[] = [];
+  for (let y = 0; y < gray.height; y += 3)
+    for (let x = x0; x < x1; x += 2) sample.push(gray.data[y * gray.width + x]);
+  if (sample.length === 0) return true;
+  sample.sort((a, b) => a - b);
+  const paper = sample[Math.floor(sample.length * 0.75)];
+  const floor = paper - 60;
+
+  const pad = Math.max(2, Math.round(row.height * 0.12));
+  let dark = 0;
+  let n = 0;
+  for (let y = row.y + pad; y < row.y + row.height - pad; y++) {
+    const base = y * gray.width;
+    for (let x = x0; x < x1; x++) {
+      n++;
+      if (gray.data[base + x] < floor) dark++;
+    }
+  }
+  return n > 0 && dark > n * 0.01;
+}
+
 export function findGrid(
   gray: Gray,
   opts: { expectedColumns?: number } = {},
@@ -657,42 +762,8 @@ export function findGrid(
     // the admin is handed every unused line to the bottom of the page.
     rows = rows.filter((r) => r.y >= extent.top - 2 && r.y + r.height <= extent.bottom + 2);
     rows = dropShortRows(rows);
-    const margin = Math.max(2, Math.round(bin.width / 300));
-    const firstMid = Math.min(1, columnRules.length - 2);
-    const lastMid = Math.max(firstMid + 1, columnRules.length - 3);
-    if (ruled)
-      rows = rows.filter((r) => {
-          // Judge "written on" by the MIDDLE columns' interiors.
-        //
-        // Which columns: never the outermost. The first holds the page's
-        // left edge — a shadow with ink on every row — and the diary's
-        // printed hour markers down the margin; the last two are the
-        // payment ticks, and a tick beside nothing is not a transaction.
-        // What no blank line ever carries is a quantity and a price.
-        //
-        // Interiors, not the whole band: the ruled columns themselves run
-        // through every row, blank ones included, and that ink alone put
-        // an empty line at 3-5% against a written line's 7-17% — a real
-        // gap, but far too close to put a threshold between. Skipping a
-        // margin either side of each rule drops a blank row to near zero
-        // and leaves the decision uncontested.
-        let ink = 0;
-        let area = 0;
-        for (let c = firstMid; c < lastMid; c++) {
-          const x0 = columnRules[c] + margin;
-          const x1 = columnRules[c + 1] - margin;
-          if (x1 <= x0) continue;
-          area += (x1 - x0) * r.height;
-          for (let y = r.y; y < r.y + r.height; y++) {
-            const base = y * bin.width;
-            for (let x = x0; x < x1; x++) if (bin.data[base + x]) ink++;
-          }
-        }
-        // Measured on the first real page: written rows land at 7-17% of
-        // the interior area, blank ones at 0.01-2.7%. 4% sits in the gap
-        // with room on both sides.
-        return area > 0 && ink > area * 0.04;
-      });
+    rows = rows.filter((r) => hasWrittenItem(straight, columnRules, r));
+    rows = keepContiguousRun(rows);
   }
 
   let warning: string | null = null;
