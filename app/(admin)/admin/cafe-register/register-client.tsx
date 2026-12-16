@@ -15,7 +15,7 @@ import type { ExtractResult, ReviewRow } from "@/lib/cafe-register/pipeline";
 import { candidatesForLine } from "@/lib/cafe-register/candidates";
 import { getTodayIST } from "@/lib/ist-date";
 
-type MenuOption = { id: string; name: string; price: number };
+type MenuOption = { id: string; name: string; price: number; popularity?: number };
 
 /**
  * Photograph the register page, check what was read, create the orders.
@@ -232,6 +232,10 @@ export function CafeRegisterClient({
             <p className="text-xs text-zinc-500">
               {result?.autoMatched ?? 0} filled in automatically
               {blocked > 0 ? ` · ${blocked} need an item or a payment method` : ""}
+              {/* Said out loud rather than done quietly: a row that
+                  vanishes without explanation is indistinguishable
+                  from a row the reader missed. */}
+              {result?.headingSkipped ? " · column-heading row ignored" : ""}
             </p>
           </div>
 
@@ -632,6 +636,12 @@ function SourceTag({
       `recognised${confidence ? ` · ${Math.round(confidence * 100)}%` : ""}`,
       "border-sky-500/40 text-sky-300",
     ],
+    // Deliberately worded as a prior, not a reading. Nothing read this
+    // row's handwriting; the shop's own order history says this item is
+    // nearly always the one sold at this price. The admin should glance
+    // at the crop beside it, which is why it does not get the confident
+    // green of a price that settles the row on its own.
+    "usually-sold": ["usually this · check", "border-violet-500/50 text-violet-300"],
     none: ["not recognised", "border-amber-500/60 text-amber-200"],
   } as const;
   const [label, cls] = map[source];

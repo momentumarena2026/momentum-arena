@@ -30,8 +30,12 @@ export interface ReviewRow {
   index: number;
   cafeItemId: string | null;
   itemName: string | null;
-  /** How the item was arrived at, for the badge on the row. */
-  source: "price-only" | "learned" | "none";
+  /** How the item was arrived at, for the badge on the row.
+   *  "usually-sold" means nothing read the handwriting — the shop's
+   *  own order history says this item is nearly always the one at this
+   *  price. Worth its own badge precisely because it is a prior and
+   *  not a reading, so the admin knows to glance at the crop. */
+  source: "price-only" | "learned" | "usually-sold" | "none";
   confidence: number;
   /** The items this row's price allows. The dropdown's contents. */
   candidates: MenuItem[];
@@ -52,6 +56,9 @@ export interface ExtractResult {
   error: string | null;
   /** Rows resolved with no help — the number that should climb. */
   autoMatched: number;
+  /** True when the page's column-heading row was recognised and left
+   *  out, so the screen says so rather than dropping it silently. */
+  headingSkipped: boolean;
   latencyMs: number;
   /** The deskewed page and the grid found on it, for the overlay. A
    *  human glancing at the drawn columns is the only check that
@@ -133,18 +140,41 @@ export function storedCells(rows: ReadRow[]): StoredCell[] {
  * here re-checks that, which is why this file is not reachable from a
  * browser.
  */
-export async function extractRegisterPage(
-  imageDataUrl: string,
-  adminId: string,
-): Promise<ExtractResult> {
-  const [menu, samples] = await Promise.all([
+/**
+ * The menu, each item carrying how many units it has actually sold.
+ *
+ * Shared by the reader and by the page that renders the dropdowns, so
+ * the order the admin sees cannot drift from the order the reader
+ * reasoned about. They were two queries and only one of them knew
+ * about the sales history, which meant the list arrived sorted by
+ * popularity and then re-sorted itself alphabetically the first time
+ * anybody edited a price.
+ */
+export async function loadMenuWithHistory(): Promise<MenuItem[]> {
+  const [rawMenu, history] = await Promise.all([
     db.cafeItem.findMany({
       where: { isAvailable: true },
       select: { id: true, name: true, price: true },
       orderBy: { name: "asc" },
     }),
-    loadSamples(),
+    // Sixty days keeps it current: an item dropped from the rotation
+    // stops steering the list within two months, and a new one earns
+    // its place as soon as it sells.
+    db.cafeOrderItem.groupBy({
+      by: ["cafeItemId"],
+      _sum: { quantity: true },
+      where: { order: { createdAt: { gt: new Date(Date.now() - 60 * 24 * 3600 * 1000) } } },
+    }),
   ]);
+  const sold = new Map(history.map((h) => [h.cafeItemId, h._sum.quantity ?? 0]));
+  return rawMenu.map((m) => ({ ...m, popularity: sold.get(m.id) ?? 0 }));
+}
+
+export async function extractRegisterPage(
+  imageDataUrl: string,
+  adminId: string,
+): Promise<ExtractResult> {
+  const [menu, samples] = await Promise.all([loadMenuWithHistory(), loadSamples()]);
   const byId = new Map(menu.map((m) => [m.id, m]));
 
   const read = await readRegisterPage(imageDataUrl, {
@@ -160,7 +190,13 @@ export async function extractRegisterPage(
       index: r.index,
       cafeItemId: r.cafeItemId,
       itemName: item?.name ?? null,
-      source: !r.cafeItemId ? "none" : r.candidates.length === 1 ? "price-only" : "learned",
+      source: !r.cafeItemId
+        ? "none"
+        : r.candidates.length === 1
+          ? "price-only"
+          : r.fromHistory
+            ? "usually-sold"
+            : "learned",
       confidence: r.confidence,
       candidates: r.candidates,
       qty: r.qty,
@@ -201,6 +237,7 @@ export async function extractRegisterPage(
     rows,
     error: read.warning,
     autoMatched,
+    headingSkipped: read.headingSkipped,
     latencyMs: read.latencyMs,
     pagePng: read.pagePng,
     overlay: read.grid.columnRules.length

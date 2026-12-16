@@ -6,8 +6,8 @@ import { revalidatePath } from "next/cache";
 import {
   extractRegisterPage,
   learnFromPage,
+  loadMenuWithHistory,
   type ExtractResult,
-  type ReviewRow,
 } from "@/lib/cafe-register/pipeline";
 import { SIGNATURE_VERSION } from "@/lib/cafe-register/signature";
 import { type MenuItem } from "@/lib/cafe-register/match";
@@ -58,11 +58,9 @@ const PERMISSION = "MANAGE_CAFE_ORDERS";
 /** The menu, for the review table's per-row dropdown. */
 export async function getCafeMenuOptions(): Promise<MenuItem[]> {
   await requireAdmin(PERMISSION);
-  return db.cafeItem.findMany({
-    where: { isAvailable: true },
-    select: { id: true, name: true, price: true },
-    orderBy: [{ category: "asc" }, { name: "asc" }],
-  });
+  // Same loader the reader uses, so the dropdown the admin sees is
+  // ordered by the same sales history the reader reasoned with.
+  return loadMenuWithHistory();
 }
 
 /**

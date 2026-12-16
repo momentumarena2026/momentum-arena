@@ -25,6 +25,7 @@ import { findGrid, rowCells, type Grid } from "./grid";
 import { computeSignature, classify, type LabelledSample, type Signature } from "./signature";
 import {
   candidatesForLine,
+  dominantChoice,
   snapPrice,
   writtenPriceLabels,
   type MenuItem,
@@ -62,6 +63,11 @@ export type ReadRow = {
   candidates: MenuItem[];
   /** The matcher's pick from those candidates, or null to ask. */
   cafeItemId: string | null;
+  /** True when the pick came from the shop's sales history rather than
+   *  from the handwriting, so the screen can say so plainly. */
+  fromHistory: boolean;
+  /** Internal: looks like the "Item / Qty / Price …" heading line. */
+  headingish: boolean;
   confidence: number;
   /** Stored on confirm, so the next page reads better. All three are
    *  kept, not just the item: the price column is what narrows every
@@ -82,6 +88,9 @@ export type ReadResult = {
   grid: Grid;
   /** Roles as assigned, so the overlay can label the columns. */
   roles: ColumnRole[];
+  /** True when the page's column-heading row was recognised and left
+   *  out, so the screen can say so instead of quietly dropping it. */
+  headingSkipped: boolean;
   warning: string | null;
   latencyMs: number;
   /** A PNG of the deskewed page, for drawing the overlay on. */
@@ -144,6 +153,7 @@ export async function readRegisterPage(
     rows: [],
     grid: { columnRules: [], rows: [], bounds: { x: 0, y: 0, width: 0, height: 0 }, skewDegrees: 0, warning },
     roles: [],
+    headingSkipped: false,
     warning,
     latencyMs: Date.now() - started,
     pagePng: null,
@@ -305,6 +315,14 @@ export async function readRegisterPage(
     // could disagree with that would be right.
     const onlyOption = priced.items.length === 1 ? priced.items[0].id : null;
 
+    // Failing that, what the shop's own history says is almost certainly
+    // the item at this price. The matcher cannot help on a cold page —
+    // it has no handwriting to compare against — but the order book can:
+    // four items cost 20 rupees here and one of them is 90% of every 20
+    // rupee sale ever recorded. Offered pre-selected and still editable,
+    // so the admin confirms rather than searches.
+    const likely = onlyOption ? null : dominantChoice(priced.items);
+
     rows.push({
       index: i,
       rect,
@@ -316,8 +334,16 @@ export async function readRegisterPage(
       priceReading: priced.reading,
       payment,
       candidates: priced.items,
-      cafeItemId: onlyOption ?? itemGuess?.label ?? null,
-      confidence: onlyOption ? 1 : (itemGuess?.confidence ?? 0),
+      cafeItemId: onlyOption ?? itemGuess?.label ?? likely?.id ?? null,
+      confidence: onlyOption ? 1 : (itemGuess?.confidence ?? (likely ? 0.5 : 0)),
+      fromHistory: !onlyOption && !itemGuess?.label && likely != null,
+      // Evidence that this row is the column headings rather than a
+      // sale. Both tick columns carry ink — they hold the words
+      // "Online" and "Cash" — and neither wins, because neither is a
+      // tick. Recorded per row; only the FIRST row is ever judged on
+      // it, below, so an ambiguous tick further down the page can
+      // never delete a sale.
+      headingish: onlineInk > 0 && cashInk > 0 && payment === null,
       itemSignature: itemSig,
       priceSignature: priceSig,
       qtySignature: qtySig,
@@ -325,10 +351,26 @@ export async function readRegisterPage(
     });
   }
 
+  // The page's own column headings are not a sale.
+  //
+  // Only the first row is ever eligible, and only on the evidence
+  // above — a heading has writing in BOTH tick columns ("Online" and
+  // "Cash") and so resolves to no payment method, where a real row has
+  // one tick that plainly wins. Judging later rows the same way would
+  // let a genuinely ambiguous tick silently delete a sale, which is a
+  // far worse failure than showing one row too many.
+  let headingSkipped = false;
+  if (rows.length > 1 && rows[0].headingish) {
+    rows.shift();
+    rows.forEach((r, n) => (r.index = n));
+    headingSkipped = true;
+  }
+
   return {
     rows,
     grid,
     roles,
+    headingSkipped,
     warning: grid.warning,
     latencyMs: Date.now() - started,
     pagePng: await toPng(sharpFn, straight),
