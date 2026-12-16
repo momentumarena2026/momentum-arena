@@ -14,6 +14,7 @@
  * start, and nothing else here would have told us.
  */
 import test from "node:test";
+import { atPrice, dominantChoice } from "../lib/cafe-register/candidates";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 
@@ -227,4 +228,72 @@ test("a corrupt upload is reported, not thrown", async () => {
   });
   assert.equal(res.rows.length, 0);
   assert.match(res.warning ?? "", /could not be opened/);
+});
+
+// ── Sales history as a prior, and its one dangerous failure ─────────
+
+const PRICED: MenuItem[] = [
+  // Twenty rupees as the real menu has it: one item carries the custom
+  // and two have genuinely never sold.
+  { id: "wb", name: "Water Bottle", price: 20, popularity: 251 },
+  { id: "tu", name: "Thums Up", price: 20, popularity: 18 },
+  { id: "sp", name: "Sprite", price: 20, popularity: 7 },
+  { id: "cc", name: "Coca Cola", price: 20, popularity: 6 },
+  { id: "li", name: "Limca", price: 20, popularity: 0 },
+  { id: "st", name: "Sting", price: 20, popularity: 0 },
+  // Sixty rupees: both items are recent, and only one has been
+  // recorded yet. A 100% share that means nothing.
+  { id: "cu", name: "Curls", price: 60, popularity: 13 },
+  { id: "na", name: "Natkhat", price: 60, popularity: 0 },
+  // Fifty rupees: a real spread with no clear winner.
+  { id: "pm", name: "Plain Maggi", price: 50, popularity: 19 },
+  { id: "dc", name: "Diet Coke", price: 50, popularity: 11 },
+  { id: "tc", name: "Thums Up Can", price: 50, popularity: 7 },
+];
+
+test("the dropdown leads with what actually sells", () => {
+  const at20 = atPrice(PRICED, 20);
+  assert.equal(at20[0].name, "Water Bottle");
+  assert.equal(at20[at20.length - 1].popularity, 0);
+  // Alphabetically "Coca Cola" would lead and the answer to the single
+  // commonest row in the book would be fourth.
+  assert.notEqual(at20[0].name, "Coca Cola");
+});
+
+test("history pre-selects only where the shop really sells a mix", () => {
+  // 251 of 282 units, against rivals that are themselves selling.
+  assert.equal(dominantChoice(atPrice(PRICED, 20))?.name, "Water Bottle");
+  // No winner: 19 of 37 is not close to enough.
+  assert.equal(dominantChoice(atPrice(PRICED, 50)), null);
+});
+
+test("a rival on zero units is the weakest evidence, not the strongest", () => {
+  // THE trap, and the reason this rule exists. Curls holds a 100%
+  // share at 60 rupees — Natkhat has never been recorded — and the
+  // real page's 60 rupee row was a Natkhat. A field of rivals all on
+  // zero cannot distinguish "nobody buys it" from "it was added to the
+  // menu last month", so it must refuse rather than lead the admin
+  // into confirming a plausible wrong answer.
+  const at60 = atPrice(PRICED, 60);
+  assert.equal(at60[0].name, "Curls", "it may still lead the list");
+  assert.equal(dominantChoice(at60), null, "but it must not be pre-selected");
+
+  // Give Natkhat any history at all and the comparison becomes real.
+  const withHistory = at60.map((m) => (m.id === "na" ? { ...m, popularity: 2 } : m));
+  assert.equal(dominantChoice(withHistory)?.name, "Curls");
+});
+
+test("one item at a price still settles the row on its own", () => {
+  const single: MenuItem[] = [{ id: "x", name: "Lays Chips", price: 48, popularity: 0 }];
+  // No history needed: there is nothing else it could be.
+  assert.equal(dominantChoice(single)?.name, "Lays Chips");
+});
+
+test("a thin history decides nothing", () => {
+  // Two sales total is not a pattern, however lopsided.
+  const thin: MenuItem[] = [
+    { id: "a", name: "A", price: 30, popularity: 2 },
+    { id: "b", name: "B", price: 30, popularity: 1 },
+  ];
+  assert.equal(dominantChoice(thin), null);
 });

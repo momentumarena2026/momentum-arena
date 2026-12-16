@@ -24,7 +24,24 @@
  * Pure: the menu is passed in. No database, no I/O.
  */
 
-export type MenuItem = { id: string; name: string; price: number };
+export type MenuItem = {
+  id: string;
+  name: string;
+  price: number;
+  /**
+   * Units of this item actually sold recently, from the shop's own
+   * order history. Zero when it has never sold, undefined when nobody
+   * supplied the figure.
+   *
+   * This is the one piece of knowledge the reader has on a cold page
+   * that does not come from the handwriting. Four items share 20 rupees
+   * on this menu, but over sixty days Water Bottle sold 251 of them and
+   * Limca and Sting sold none at all — so an alphabetical list puts
+   * "Coca Cola" first and the right answer fourth, on the single most
+   * common row in the register.
+   */
+  popularity?: number;
+};
 
 /** Prices are rupees stored as Float, so equality is a tolerance, not
  *  an `===`. Half a rupee is well inside the gap between any two menu
@@ -103,7 +120,51 @@ export function candidatesForLine(
 export function atPrice(menu: MenuItem[], price: number): MenuItem[] {
   return menu
     .filter((m) => Math.abs(m.price - price) < PRICE_EPSILON)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    // Most-sold first, alphabetical only to break a tie. The admin
+    // reads down a list whose first entry is usually the answer.
+    .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The candidate that history says is almost certainly the one, or null.
+ *
+ * Not a guess at the handwriting — the reader cannot read it yet. It is
+ * the shop's own record: when one item at a price accounts for nearly
+ * everything sold at that price, offering it pre-selected saves the
+ * admin a choice they would have made anyway, and they can still change
+ * it. Deliberately strict, because a wrong default that looks right is
+ * worse than no default: it needs a real volume behind it AND an
+ * overwhelming share, so a single past sale can never decide a row.
+ */
+export function dominantChoice(
+  items: MenuItem[],
+  opts: { minShare?: number; minUnits?: number; minRivals?: number } = {},
+): MenuItem | null {
+  if (items.length === 0) return null;
+  if (items.length === 1) return items[0];
+  const total = items.reduce((sum, m) => sum + (m.popularity ?? 0), 0);
+  if (total < (opts.minUnits ?? 8)) return null;
+  const best = items[0];
+  const share = (best.popularity ?? 0) / total;
+  if (share < (opts.minShare ?? 0.8)) return null;
+
+  // At least one RIVAL must have sold too, or we refuse.
+  //
+  // This looks backwards and is the most important line here. A field
+  // of rivals all on zero is the WEAKEST evidence, not the strongest:
+  // it cannot tell "nobody ever buys it" from "it was added to the
+  // menu last month and has not been recorded yet". Measured on the
+  // real page, 60 rupees had Curls on 13 units against Natkhat on
+  // zero — a 100% share — and the row was a Natkhat. Twenty rupees
+  // had Water Bottle on 251 against Thums Up 18, Sprite 7 and Coca
+  // Cola 6, an 89% share with live rivals, and was right on all six
+  // rows it covered.
+  //
+  // So the test is not "how far ahead is the leader" but "is this a
+  // price the shop has really sold a mix at, and does one item still
+  // dominate that mix".
+  const rivalsWithHistory = items.slice(1).filter((m) => (m.popularity ?? 0) > 0).length;
+  return rivalsWithHistory >= (opts.minRivals ?? 1) ? best : null;
 }
 
 /**
