@@ -1191,6 +1191,64 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+44. **One page is not a corpus: what 42 real register photographs
+    found that one did not — and why a guard aimed at the wrong
+    failure mode throws away data.** Gotcha 43's fixes were verified
+    against a single dense page (17 sales). Replaying the reader over
+    every register page in the shop's WhatsApp group turned up a defect
+    that page could not express, because it only appears on a QUIET
+    day:
+
+    - **The printed-line ladder fails on most real pages, and the
+      fallback had no guards at all.** `findRuledRows` returns null
+      whenever the rules are too faint or the page too curled —
+      true of the majority of these photographs. The clip to the table
+      and the blank-row filter were both written inside `if (ruled)`,
+      so the ink-valley fallback, the path taken by exactly the pages
+      the ladder cannot read, ran unprotected: a 9 December page with
+      three sales came back with rows spanning the whole photograph,
+      masthead and empty half included.
+    - **Over the empty part of a page the fallback bands the printed
+      rules themselves.** Those phantoms are distinguished by HEIGHT,
+      never density. Measured: phantoms 8-21px against real rows of
+      33-39px, but 15-26% interior ink against the real rows' 13-21% —
+      i.e. the phantoms are DENSER, because a band hugging a rule is
+      mostly rule. Any ink threshold would have kept them.
+    - **Use the 75th percentile for the pitch, not the median.** On a
+      quiet page the phantoms OUTNUMBER the real rows (seven bands for
+      three sales), so the median height IS a phantom and the filter
+      grades them against themselves. An upper percentile is sound here
+      for a reason specific to the defect: a phantom is only ever
+      SHORTER than a true row, never taller, so the tall end of the
+      distribution is all genuine however many phantoms there are.
+
+    **The rule worth carrying past this module:** the two row-finders
+    fail in OPPOSITE directions, so they must not share a guard. The
+    ladder extrapolates a pitch and invents rows on blank lines — an
+    ink test finds those. The fallback only emits rows where ink
+    exists, and invents short ones — a height test finds those. Giving
+    the fallback the ink test as well looked like harmless caution and
+    deleted TEN OF TWELVE REAL ROWS off a sparsely-written page,
+    because a row holding a one-digit quantity and a two-digit price
+    carries less ink than the 4% threshold a dense page was calibrated
+    on. A guard pointed at the wrong failure mode does not sit there
+    idle; it throws away data, and it does so silently.
+
+    Also learned here: a regression test that cannot fail is worse than
+    no test, because it will be trusted. Two attempts to reproduce this
+    in a DRAWN page (fragmented rules, then jittered pitch) both passed
+    with the fix reverted — the synthetic page simply never reached the
+    fallback. The test that ships (`dropShortRows` in
+    `tests/cafe-register-vision.test.ts`) asserts over the row heights
+    MEASURED off the real pages instead, and was checked to fail when
+    the percentile is put back to a median. Always verify a new
+    regression test fails without its fix.
+
+    Result across the corpus: 42 of 117 images read as register pages,
+    with a believable spread of 2-23 rows per day rather than a blanket
+    5-25. Column detection was already correct on every page checked;
+    rows were the whole problem.
+
 43. **What the first real register photograph cost, and the five bugs
     it found in one go.** The reader passed 798 tests and failed on the
     first page an admin uploaded. Every one of these was invisible to a
