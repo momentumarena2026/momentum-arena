@@ -1,0 +1,95 @@
+name: Teach the cafe register reader
+
+# DATA only — idempotent, safe to re-run.
+#
+# Inserts CafeCellSample rows built from the register photographs under
+# tests/fixtures/cafe-register. The reader learns only when an admin
+# confirms a page, so until somebody does it knows nothing and every
+# row arrives blank; this gives it the samples those first pages would
+# have produced.
+#
+# WHAT IT WRITES  CafeCellSample only. It creates no orders, touches no
+#                 money, and changes no menu. The worst case of a bad
+#                 run is a reader that guesses worse, and the rows can
+#                 be deleted from the admin screen.
+#
+# IDEMPOTENT      A sample is identified by (kind, label, signature), so
+#                 a second run inserts nothing. This matters: the
+#                 matcher is a nearest-neighbour vote, so duplicates do
+#                 not just waste rows, they let one page out-vote the
+#                 shop's own history.
+#
+# ITEM IDS        CafeItem ids are per-environment cuids, so the seed
+#                 file carries each item's NAME AND PRICE and the
+#                 script resolves it against the database it is writing
+#                 to. If the menu has moved on it refuses and writes
+#                 nothing, rather than attaching handwriting to
+#                 whichever row now holds that name.
+#
+# Defaults to STAGING and to a DRY RUN. Production is a deliberate
+# choice in the dropdown.
+#
+#   gh workflow run seed-cafe-register-samples.yml -f environment=staging
+#   gh workflow run seed-cafe-register-samples.yml -f environment=production -f dry_run=false
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Which DB to write to"
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+      dry_run:
+        description: "Print what would change and write nothing"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  seed:
+    name: Insert the taught register samples
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ inputs.environment == 'production' && secrets.PRODUCTION_DB_URL || secrets.STAGING_DB_URL }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify DATABASE_URL is set
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL is empty for environment=${{ inputs.environment }}"
+            exit 1
+          fi
+          echo "DATABASE_URL is set (${#DATABASE_URL} chars) for ${{ inputs.environment }}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      # The seed file is generated from the committed photographs. If it
+      # has drifted from them, the descriptors about to be inserted are
+      # not the ones those pages produce and the whole run is suspect.
+      - name: Check the seed file matches the pages it came from
+        run: npx tsx scripts/build-cafe-register-samples.ts --check
+
+      - name: Seed
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            npx tsx scripts/seed-cafe-register-samples.ts
+          else
+            npx tsx scripts/seed-cafe-register-samples.ts --apply
+          fi
