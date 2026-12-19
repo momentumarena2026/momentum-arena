@@ -73,7 +73,7 @@ export function EditSplitButton({
     );
   }
 
-  const { cashN, upiN, discountN, sum, shortfall, canSubmit, reason } =
+  const { cashN, upiN, discountN, sum, outstanding, canSubmit, reason, consequence } =
     evaluateSplit({
       cashStr,
       upiStr,
@@ -136,11 +136,11 @@ export function EditSplitButton({
       </div>
       <p
         className={`text-[11px] ${
-          sum === venueTotal
-            ? "text-emerald-400"
-            : sum > venueTotal
+          sum > venueTotal
             ? "text-red-400"
-            : "text-amber-400"
+            : outstanding > 0
+            ? "text-amber-400"
+            : "text-emerald-400"
         }`}
       >
         Sum: ₹{sum.toLocaleString("en-IN")} / ₹{venueTotal.toLocaleString("en-IN")}
@@ -152,26 +152,26 @@ export function EditSplitButton({
       </p>
 
       {/*
-        The way out of a shortfall.
-        Taking less than the booking says is not a slip to be blocked --
-        it is the ordinary case of the venue letting a customer off the
-        last Rs.200, and the engine behind this form already records it
-        properly: the discount slice lowers Booking.totalAmount and
-        Payment.amount together, so the books still balance afterwards.
-        Explaining the gap without offering the one move that closes it
-        would leave the admin exactly as stuck, just better informed.
+        The other reading of a shortfall.
+        Entering less than the booking is worth now simply saves, and
+        the gap goes back to owed -- the conservative default, because
+        it never silently loses a receivable. But sometimes the venue
+        really did let the customer off the last Rs.200, and that is a
+        different entry: it lowers the booking total instead of leaving
+        a balance. One tap, never the automatic reading.
       */}
-      {shortfall > 0 && cashN + upiN > 0 && (
+      {outstanding > 0 && cashN + upiN > 0 && (
         <button
           type="button"
-          onClick={() => setDiscountStr(String(discountN + shortfall))}
+          onClick={() => setDiscountStr(String(discountN + outstanding))}
           disabled={isPending}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20 disabled:opacity-60"
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/40 px-3 py-1.5 text-[11px] font-medium text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-200 disabled:opacity-60"
         >
           <Tag className="h-3 w-3" />
-          Venue absorbed the ₹{shortfall.toLocaleString("en-IN")} — add as discount
+          Not owed — venue absorbed the ₹{outstanding.toLocaleString("en-IN")}
         </button>
       )}
+
       <div className="grid grid-cols-2 gap-2">
         <button
           onClick={() => setOpen(false)}
@@ -195,6 +195,9 @@ export function EditSplitButton({
       </div>
       {reason && !error && (
         <p className="text-[11px] leading-snug text-zinc-500">{reason}</p>
+      )}
+      {consequence && !error && (
+        <p className="text-[11px] leading-snug text-amber-400/90">{consequence}</p>
       )}
       {error && <p className="text-xs text-red-400">{error}</p>}
     </div>

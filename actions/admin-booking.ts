@@ -5,6 +5,7 @@ import { unwindChallengesForCancelledBooking } from "@/lib/challenge-payments";
 import { after } from "next/server";
 import { notifyBookingActivity } from "@/lib/booking-activity";
 
+import { planSplitCorrection } from "@/lib/collection-split";
 import { db } from "@/lib/db";
 // Type-only — the runtime helper stays behind the existing dynamic
 // import()s at the bowling call sites.
@@ -654,21 +655,37 @@ export async function updateRemainderSplit(
     return { success: false, error: "Remainder not yet collected" };
   }
 
-  // The total collected at the venue is the advance-less portion of the
-  // booking total. Reject any split that doesn't sum to that.
+  // The venue's share of the booking: everything the advance didn't
+  // already cover.
   const advance = booking.payment.advanceAmount ?? 0;
   const venueTotal = booking.totalAmount - advance;
-  if (cashAmount + upiAmount + discountAmount !== venueTotal) {
+  const splitSum = cashAmount + upiAmount + discountAmount;
+
+  // Over-counting is a typo, not a correction — there is nowhere honest
+  // for the extra to go, so it is still refused.
+  if (splitSum > venueTotal) {
     return {
       success: false,
-      error: `Cash + UPI + Discount must total Rs.${venueTotal} (got Rs.${
-        cashAmount + upiAmount + discountAmount
-      })`,
+      error: `Cash + UPI + Discount is Rs.${splitSum}, more than the Rs.${venueTotal} this booking is worth`,
     };
   }
   if (cashAmount === 0 && upiAmount === 0) {
     return { success: false, error: "Enter at least one collected amount" };
   }
+
+  // UNDER-counting is the correction this action exists for and used to
+  // reject. "I marked Rs.2,000 collected but only Rs.1,800 came in" had
+  // nowhere to go: the only sum the form accepted was the full one, so
+  // the admin's choices were to leave the books wrong or to record a
+  // discount the venue never gave, quietly writing off Rs.200 that the
+  // customer still owed.
+  //
+  // The gap reopens as a balance instead. That is not a new state: a
+  // part-collection through markRemainderCollected already lands
+  // exactly here, PARTIAL with a remainder, and the amber block knows
+  // how to collect the rest. The discount slice stays what it always
+  // was — money the venue deliberately gave up, which lowers the
+  // booking total — and the gap is money still owed, which does not.
 
   const priorCash =
     booking.payment.remainderCashAmount ??
@@ -684,40 +701,36 @@ export async function updateRemainderSplit(
   ) {
     return { success: false, error: "No changes to save" };
   }
+  const priorOwed = booking.payment.remainingAmount ?? 0;
 
   const admin = await db.adminUser.findUnique({ where: { id: adminId } });
   const adminUsername = admin?.username ?? "unknown";
 
   // This is a CORRECTION of an existing split, not another instalment —
   // the new figures replace the stored ones, so no accumulation here.
-  const singleMethod =
-    discountAmount === 0 && cashAmount > 0 && upiAmount === 0
-      ? "CASH"
-      : discountAmount === 0 && upiAmount > 0 && cashAmount === 0
-      ? "UPI_QR"
-      : null;
-
-  // The actually-collected total (cash + UPI) drives Payment.amount. We
-  // adjust by the delta vs the prior cash+UPI so this stays correct
-  // when the discount slice grows or shrinks.
-  const newCollected = cashAmount + upiAmount;
-  const priorCollected = priorCash + priorUpi;
-  const delta = newCollected - priorCollected;
-
-  // The booking-level total/discount also need to slide by the inverse
-  // of the at-collection discount delta. Growing the discount portion
-  // lowers Booking.totalAmount (the venue absorbed more); shrinking it
-  // raises Booking.totalAmount. Coupon discounts that were already on
-  // the booking row stay folded into the running discountAmount.
+  // The arithmetic lives in lib/collection-split.ts so it can be tested
+  // away from the transaction that writes it; see planSplitCorrection
+  // for why a discount lowers the booking and a shortfall does not.
+  const plan = planSplitCorrection({
+    priorCash,
+    priorUpi,
+    priorDiscount,
+    cashAmount,
+    upiAmount,
+    discountAmount,
+    venueTotal,
+    paymentAmount: booking.payment.amount,
+    bookingTotal: booking.totalAmount,
+    bookingDiscount: booking.discountAmount,
+  });
+  const {
+    paymentAmountDelta: delta,
+    newBookingTotal,
+    newBookingDiscount,
+    newBookingOriginal,
+    singleMethod,
+  } = plan;
   const discountDelta = discountAmount - priorDiscount;
-  const newBookingTotal = booking.totalAmount - discountDelta;
-  const newBookingDiscount = booking.discountAmount + discountDelta;
-  // Invariant: originalAmount = totalAmount + discountAmount when a
-  // discount applies; null when no discount. Re-derive from the new
-  // figures rather than preserving the old originalAmount, so dropping
-  // the discount to zero clears the strike-through pill correctly.
-  const newBookingOriginal =
-    newBookingDiscount > 0 ? newBookingTotal + newBookingDiscount : null;
 
   await db.$transaction(async (tx) => {
     await tx.payment.update({
@@ -730,6 +743,18 @@ export async function updateRemainderSplit(
         remainderCashAmount: cashAmount,
         remainderUpiAmount: upiAmount,
         remainderDiscountAmount: discountAmount > 0 ? discountAmount : null,
+        // Reopened balances follow the same rule markRemainderCollected
+        // uses for a part-collection, so the booking goes back to the
+        // amber block and back into "Cash Due at Venue" for the rest.
+        remainingAmount: plan.stillOwed,
+        status: plan.status,
+        // confirmedAt is deliberately NOT cleared when a balance
+        // reopens. Every cash-basis figure buckets on it, and the money
+        // that DID arrive arrived when it arrived; clearing the stamp
+        // would hide the Rs.1,800 that is genuinely in the till rather
+        // than correct the Rs.200 that is not. Payment.amount already
+        // fell by the delta, so those reports now read the right figure
+        // on the right day.
       },
     });
     await tx.bookingEditHistory.create({
@@ -738,11 +763,15 @@ export async function updateRemainderSplit(
         adminId,
         adminUsername,
         editType: "REMAINDER_SPLIT_EDITED",
-        note: `Updated venue collection split from ${describeSplit(
-          priorCash,
-          priorUpi,
-          priorDiscount,
-        )} to ${describeSplit(cashAmount, upiAmount, discountAmount)}`,
+        note:
+          `Updated venue collection split from ${describeSplit(
+            priorCash,
+            priorUpi,
+            priorDiscount,
+          )} to ${describeSplit(cashAmount, upiAmount, discountAmount)}` +
+          (plan.stillOwed !== priorOwed
+            ? ` — outstanding at venue Rs.${priorOwed} to Rs.${plan.stillOwed}`
+            : ""),
       },
     });
     // Keep the instalment ledger in step with the corrected totals.

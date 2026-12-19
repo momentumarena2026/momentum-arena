@@ -1191,6 +1191,58 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+46. **A shortfall on a collected booking is OWED, not discounted —
+    and the form that could not say so.** Reported from the floor: a
+    ₹2,000 booking where only ₹1,800 was taken. The admin opened "Edit
+    collection split", typed 1800 over the cash figure, and Save stayed
+    dead with nothing on screen saying why.
+
+    Two separate faults, and the second is the expensive one.
+
+    **The form never stated its rule.** It required Cash + UPI +
+    Discount to equal the venue's share, and the only clue was a
+    running total in grey that reads as a label, not as the thing
+    blocking the button. A disabled control that will not say what it
+    wants is indistinguishable from a broken screen. It now gives the
+    reason, and an empty Cash or UPI box means zero rather than
+    INVALID — that one killed Save mid-keystroke on the way to *every*
+    edit, since clearing a field to retype it was enough.
+
+    **The rule itself was wrong, in a way that quietly loses money.**
+    Demanding the full sum made the commonest correction unenterable,
+    so the only route was to record a discount the venue never gave —
+    writing off ₹200 the customer still owed. A shortfall now reopens
+    the balance instead. **The distinction is the rule to keep:**
+
+    - **A discount** lowers `Booking.totalAmount`. The venue chose to
+      give it up, so the booking is worth less and nothing is owed.
+    - **A shortfall** does not. The money has not arrived; the booking
+      is worth exactly what it was and the gap goes back to
+      `remainingAmount` with status `PARTIAL`.
+
+    Both record the same ₹1,800 in the till. Only one keeps the ₹200 as
+    something somebody still has to pay. **Owed is the default** —
+    the opposite default loses receivables silently and nobody finds
+    out. Absorbing it is a deliberate one-tap opt-in. Over-counting is
+    still refused: that is a typo, not a correction, and there is
+    nowhere honest for the extra to go.
+
+    `confirmedAt` is deliberately NOT cleared when a balance reopens.
+    Every cash-basis figure buckets on it, and the money that did
+    arrive arrived when it arrived; clearing it would hide the ₹1,800
+    that is really in the till rather than correct the ₹200 that is
+    not. `Payment.amount` already fell by the delta, so those reports
+    read the right figure on the right day.
+
+    The arithmetic now lives in `lib/collection-split.ts`
+    (`evaluateSplit` for the button's gate, `planSplitCorrection` for
+    the money) rather than inside the component and the transaction,
+    **because neither was testable where it sat** — which is how a
+    money rule this wrong survived in a reviewed, shipped path. Both
+    halves are covered by `tests/collection-split.test.ts`, verified by
+    reverting each: write the shortfall off as a discount again and
+    three tests fail by name.
+
 45. **Teaching the register reader from the book itself — and what
     the first honest measurement of it says.** The reader learns only
     when an admin confirms a page, so it shipped knowing nothing and
