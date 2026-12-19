@@ -72,26 +72,59 @@ export function EditSplitButton({
     );
   }
 
-  const cash = parseInt(cashStr, 10);
-  const upi = parseInt(upiStr, 10);
-  const discount = parseInt(discountStr, 10);
-  const cashValid = !isNaN(cash) && cash >= 0;
-  const upiValid = !isNaN(upi) && upi >= 0;
-  const discountValid =
-    discountStr === "" || (!isNaN(discount) && discount >= 0);
-  const cashN = cashValid ? cash : 0;
-  const upiN = upiValid ? upi : 0;
-  const discountN = discountStr === "" || isNaN(discount) ? 0 : discount;
+  // An empty box means zero, in every column. It used to mean INVALID
+  // for cash and UPI, which disabled Save the moment the admin cleared
+  // a field to retype it -- with nothing on screen saying why.
+  const read = (raw: string) => {
+    if (raw.trim() === "") return { n: 0, valid: true };
+    const n = parseInt(raw, 10);
+    return { n: isNaN(n) ? 0 : n, valid: !isNaN(n) && n >= 0 };
+  };
+  const cash = read(cashStr);
+  const upi = read(upiStr);
+  const discount = read(discountStr);
+
+  const cashN = cash.n;
+  const upiN = upi.n;
+  const discountN = discount.n;
   const sum = cashN + upiN + discountN;
+  const shortfall = venueTotal - sum;
+  const changed =
+    cashN !== initialCash ||
+    upiN !== initialUpi ||
+    discountN !== initialDiscount;
   const canSubmit =
-    cashValid &&
-    upiValid &&
-    discountValid &&
+    cash.valid &&
+    upi.valid &&
+    discount.valid &&
     sum === venueTotal &&
     cashN + upiN > 0 &&
-    (cashN !== initialCash ||
-      upiN !== initialUpi ||
-      discountN !== initialDiscount);
+    changed;
+
+  /**
+   * Why Save is off.
+   *
+   * It used to be off with no explanation at all, and the only clue was
+   * a grey running total that reads like a label rather than a blocker.
+   * That is how a real correction got stuck: the admin had taken Rs.1,800
+   * on a Rs.2,000 booking, typed 1800 over the cash figure, and Save
+   * stayed dead. Every box looked right, so the screen looked broken.
+   *
+   * The rule itself is correct and stays: the three columns must add up
+   * to what the booking says was collected, or the books stop agreeing
+   * with themselves. What was missing is that the rule was never stated.
+   */
+  const reason = !cash.valid || !upi.valid || !discount.valid
+    ? "Enter whole rupee amounts, or leave a box empty for zero."
+    : cashN + upiN === 0
+    ? "Enter at least one collected amount."
+    : shortfall > 0
+    ? `Rs.${shortfall.toLocaleString("en-IN")} short of the Rs.${venueTotal.toLocaleString("en-IN")} this booking says was collected.`
+    : shortfall < 0
+    ? `Rs.${(-shortfall).toLocaleString("en-IN")} more than the Rs.${venueTotal.toLocaleString("en-IN")} this booking says was collected.`
+    : !changed
+    ? "Nothing has changed yet."
+    : null;
 
   return (
     <div className="mt-2 space-y-2 rounded-lg border border-zinc-700 bg-zinc-900/60 p-2.5">
@@ -149,7 +182,7 @@ export function EditSplitButton({
             ? "text-emerald-400"
             : sum > venueTotal
             ? "text-red-400"
-            : "text-zinc-500"
+            : "text-amber-400"
         }`}
       >
         Sum: ₹{sum.toLocaleString("en-IN")} / ₹{venueTotal.toLocaleString("en-IN")}
@@ -159,6 +192,28 @@ export function EditSplitButton({
           </span>
         ) : null}
       </p>
+
+      {/*
+        The way out of a shortfall.
+        Taking less than the booking says is not a slip to be blocked --
+        it is the ordinary case of the venue letting a customer off the
+        last Rs.200, and the engine behind this form already records it
+        properly: the discount slice lowers Booking.totalAmount and
+        Payment.amount together, so the books still balance afterwards.
+        Explaining the gap without offering the one move that closes it
+        would leave the admin exactly as stuck, just better informed.
+      */}
+      {shortfall > 0 && cashN + upiN > 0 && (
+        <button
+          type="button"
+          onClick={() => setDiscountStr(String(discountN + shortfall))}
+          disabled={isPending}
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20 disabled:opacity-60"
+        >
+          <Tag className="h-3 w-3" />
+          Venue absorbed the ₹{shortfall.toLocaleString("en-IN")} — add as discount
+        </button>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <button
           onClick={() => setOpen(false)}
@@ -180,6 +235,9 @@ export function EditSplitButton({
           Save
         </button>
       </div>
+      {reason && !error && (
+        <p className="text-[11px] leading-snug text-zinc-500">{reason}</p>
+      )}
       {error && <p className="text-xs text-red-400">{error}</p>}
     </div>
   );
