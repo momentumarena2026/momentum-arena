@@ -1235,6 +1235,22 @@ Anything else means main has drifted — stop and investigate, do not push.
     720px the thinner dividers are one pixel wide and break under
     thresholding, so the reader finds four of six columns and warns.
 
+    **A wrong segmentation is refused on the ITEM COLUMN'S WIDTH, not
+    on how many columns were found.** Counting does not catch it:
+    `assignRoles` reads three columns as item / qty / price perfectly
+    happily, so a page whose Qty, Price and Time dividers were missed
+    came back with "item" spanning four columns, seventeen rows whose
+    every crop was a strip of the whole row, and all of them "not
+    recognised" with nothing in the crop to recognise. Half-serving a
+    page like that is worse than turning it away — it looks like work
+    in progress and invites retyping a page by hand against a
+    segmentation that is wrong. Across the fixture pages the item
+    column runs 28–33% of the table and the mis-segmented one runs
+    63%, so the bar sits at 45% with nothing near it. Keep the
+    `the four pages that segment correctly are not turned away` test
+    alongside it: the guard is a proportion, and a bar set slightly
+    too low starts refusing pages that read fine today.
+
     **An error message that misdiagnoses costs more than a vague one.**
     "Shoot the page flat and filling the frame" was the advice on a
     photo that was already flat and already filled the frame; the cause
