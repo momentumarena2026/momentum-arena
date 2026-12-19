@@ -18,6 +18,7 @@ import {
   TrendingUp,
   Loader2,
   Calendar,
+  Wallet,
 } from "lucide-react";
 import { formatPrice } from "@/lib/pricing";
 
@@ -96,6 +97,7 @@ export function CafeOrdersClient({
   currentPage,
   currentStatus,
   currentDate,
+  currentDue,
 }: {
   orders: OrderRow[];
   stats: Stats;
@@ -104,6 +106,7 @@ export function CafeOrdersClient({
   currentPage: number;
   currentStatus: string;
   currentDate: string;
+  currentDue: string;
 }) {
   const router = useRouter();
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -125,6 +128,7 @@ export function CafeOrdersClient({
     const base: Record<string, string> = {
       status: currentStatus,
       date: currentDate,
+      due: currentDue,
       page: "1",
     };
     const merged = { ...base, ...overrides };
@@ -142,6 +146,21 @@ export function CafeOrdersClient({
     { value: "READY", label: "Ready" },
     { value: "COMPLETED", label: "Completed" },
     { value: "CANCELLED", label: "Cancelled" },
+  ];
+
+  /**
+   * Filters on what is still OWED, which is arithmetic over the order
+   * total, its payment and its instalments — not CafePayment.status.
+   * The two disagree exactly where it matters: an order part-settled
+   * in cash carries instalments the payment row knows nothing about,
+   * and a hand-corrected status can read COMPLETED over a balance.
+   */
+  const dues: { value: string; label: string }[] = [
+    { value: "", label: "Any payment" },
+    { value: "due", label: "Money owed" },
+    { value: "partial", label: "Part paid" },
+    { value: "unpaid", label: "Nothing paid" },
+    { value: "paid", label: "Settled" },
   ];
 
   return (
@@ -196,7 +215,25 @@ export function CafeOrdersClient({
             </Link>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Wallet className="h-4 w-4 text-zinc-400" />
+            <select
+              value={currentDue}
+              onChange={(e) => router.push(filterUrl({ due: e.target.value }))}
+              className={`rounded-lg border px-3 py-1.5 text-xs ${
+                currentDue
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                  : "border-zinc-700 bg-zinc-800 text-white"
+              }`}
+            >
+              {dues.map((d) => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="flex items-center gap-2">
             <Calendar className="h-4 w-4 text-zinc-400" />
             <input
