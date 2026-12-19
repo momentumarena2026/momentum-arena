@@ -1191,6 +1191,40 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+47. **Cafe register: three rules worth keeping.**
+
+    **Image storage is bounded by MENU SIZE, not by upload count.** The
+    page photograph was never stored, but the per-cell crops were kept
+    twice over with no limit: `CafeRegisterUpload.rawResult` held a
+    base64 PNG per item cell for every upload forever, *including
+    pages read and abandoned*, and `CafeCellSample` had no dedupe at
+    all. Now: `rawResult` is cleared on confirm and swept from
+    abandoned uploads older than a week, samples are skipped when
+    `(kind, label, signature)` is already known, and crops are capped
+    at **4 per label**. The dedupe is not only about disk — the
+    matcher is a weighted vote, so a duplicated sample votes twice and
+    one page can out-shout the shop's whole history. The sweep runs
+    **on the next upload, never on a cron**: a schedule tight enough to
+    matter would pin the Neon compute awake and cost more than the rows
+    it deletes (gotcha: see `docs/NEON-COMPUTE-COST.md`).
+
+    **A page can be filed as one order or as one per row**, and
+    "combined" still splits by payment method. An order carries one
+    payment method, so a mixed cash/online page cannot honestly be a
+    single order — forcing it would drop a method or relabel sales. The
+    money is identical either way, since every order is priced from the
+    menu; a test compares total units per item across both modes.
+
+    **The cafe-orders "money owed" filter runs in SQL, not in JS.** The
+    outstanding balance is arithmetic over order total, payment and
+    instalments — not a column, and deliberately not
+    `CafePayment.status`, which disagrees exactly where it matters (an
+    order part-settled in cash carries instalments the payment row
+    knows nothing about; a hand-corrected status can read COMPLETED
+    over a balance). Filtering it in JS after `take: 20` would filter
+    only the fetched page and report the unfiltered total — a list
+    saying "47 orders" while showing three.
+
 46. **A shortfall on a collected booking is OWED, not discounted —
     and the form that could not say so.** Reported from the floor: a
     ₹2,000 booking where only ₹1,800 was taken. The admin opened "Edit

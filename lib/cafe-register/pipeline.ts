@@ -14,6 +14,7 @@
  * So: each surface proves who the caller is, then hands the id here.
  */
 
+import { Prisma } from "@prisma/client";
 import BUNDLED from "../../prisma/seed-data/cafe-register-samples.json";
 import { db } from "@/lib/db";
 import { readRegisterPage, type ReadRow } from "./read";
@@ -303,6 +304,29 @@ export async function extractRegisterPage(
   // abandoned is still visible — those are the ones worth looking at.
   // The descriptors ride along in rawResult, which is how the confirm
   // step learns without the client ever handling them.
+  // Pages that were read and then abandoned keep their crops too, and
+  // nothing ever confirmed them, so nothing ever cleared them. Swept
+  // here, on the next upload, rather than on a schedule: a cron tight
+  // enough to matter would hold the Neon compute awake and cost more
+  // than the rows it deletes (see docs/NEON-COMPUTE-COST.md). This
+  // runs only when someone is already using the feature, which is
+  // exactly when the rows are being made.
+  //
+  // A week is long enough that a page left open over a weekend can
+  // still be confirmed, and short enough that the column does not
+  // become an archive of photographs of a paper book.
+  await db.cafeRegisterUpload
+    .updateMany({
+      where: {
+        createdAt: { lt: new Date(Date.now() - 7 * 24 * 3600 * 1000) },
+        // Already-cleared rows are skipped so the sweep touches only
+        // what it needs to; Prisma spells "json is not null" this way.
+        rawResult: { not: Prisma.DbNull },
+      },
+      data: { rawResult: Prisma.DbNull },
+    })
+    .catch(() => null);
+
   const upload = await db.cafeRegisterUpload
     .create({
       data: {
@@ -358,6 +382,21 @@ export async function extractRegisterPage(
  * Descriptors come from what the server measured during extract, read
  * back out of the upload row. The client is never trusted with them.
  */
+/**
+ * How many crops to keep per label.
+ *
+ * The crop exists so a human can audit the matcher by eye — "these
+ * four pictures are what it thinks Lays Chips looks like" is checkable
+ * in a glance, and a mislabelled one is obvious. Four is enough for
+ * that. The five hundredth picture of a water bottle proves nothing
+ * the first four did not, and the descriptor is what actually does the
+ * matching, so beyond this the sample is stored without one.
+ *
+ * This is what bounds crop storage by MENU SIZE rather than by how
+ * many pages the shop has ever uploaded.
+ */
+const CROPS_PER_LABEL = 4;
+
 export async function learnFromPage(
   uploadId: string | null,
   rows: { index: number; cafeItemId: string; qty: number; writtenPrice: number | null }[],
@@ -374,6 +413,41 @@ export async function learnFromPage(
   const byIndex = new Map(cells.map((c) => [c.index, c]));
   let learned = 0;
 
+  // Everything already known about the labels on this page, fetched
+  // once. Two things are decided from it, and both exist to stop the
+  // table growing for no gain:
+  //
+  //   DUPLICATES are skipped. A page uploaded twice, or eighteen water
+  //   bottles on one page, used to insert eighteen identical rows. That
+  //   is not merely wasted storage: the matcher is a weighted vote, so
+  //   a duplicated sample votes twice and lets one page out-shout the
+  //   shop's whole history.
+  //
+  //   CROPS are capped per label, see CROPS_PER_LABEL.
+  const labels = new Set<string>();
+  for (const r of rows) {
+    labels.add(`ITEM|${r.cafeItemId}`);
+    if (r.writtenPrice != null) labels.add(`PRICE|${r.writtenPrice}`);
+    labels.add(`QTY|${r.qty}`);
+  }
+  const known = await db.cafeCellSample
+    .findMany({
+      where: {
+        OR: [...labels].map((l) => {
+          const [kind, ...rest] = l.split("|");
+          return { kind, label: rest.join("|") };
+        }),
+      },
+      select: { kind: true, label: true, signature: true, crop: true },
+    })
+    .catch(() => []);
+
+  const seen = new Set(known.map((k) => `${k.kind}|${k.label}|${k.signature}`));
+  const cropCount = new Map<string, number>();
+  for (const k of known) {
+    if (k.crop) cropCount.set(`${k.kind}|${k.label}`, (cropCount.get(`${k.kind}|${k.label}`) ?? 0) + 1);
+  }
+
   const store = async (
     kind: "ITEM" | "PRICE" | "QTY",
     label: string,
@@ -383,6 +457,16 @@ export async function learnFromPage(
     if (!serialized) return;
     const signature = deserializeSignature(serialized);
     if (!signature) return;
+
+    const key = `${kind}|${label}|${serialized}`;
+    if (seen.has(key)) return; // already taught, exactly
+    seen.add(key);
+
+    const labelKey = `${kind}|${label}`;
+    const haveCrops = cropCount.get(labelKey) ?? 0;
+    const keepCrop = crop && haveCrops < CROPS_PER_LABEL ? crop : null;
+    if (keepCrop) cropCount.set(labelKey, haveCrops + 1);
+
     try {
       await db.cafeCellSample.create({
         data: {
@@ -390,7 +474,7 @@ export async function learnFromPage(
           label,
           version: signature.version,
           signature: serialized,
-          crop,
+          crop: keepCrop,
           uploadId,
           createdBy: adminId,
         },
@@ -414,5 +498,15 @@ export async function learnFromPage(
     }
     await store("QTY", String(row.qty), cell.qty, null);
   }
+
+  // The descriptors and crops in rawResult have now done their one job:
+  // carrying the cells from the read step to this one without the
+  // browser ever handling them. Kept, they would be a second copy of
+  // every crop on every page ever uploaded, forever. The counts and the
+  // order ids stay — those are the record worth having.
+  await db.cafeRegisterUpload
+    .update({ where: { id: uploadId }, data: { rawResult: Prisma.DbNull } })
+    .catch(() => null);
+
   return learned;
 }

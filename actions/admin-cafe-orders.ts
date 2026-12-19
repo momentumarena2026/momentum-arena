@@ -42,12 +42,30 @@ async function requireCafeAdminWithDetails() {
  * "use server" module the arguments come from the client.
  */
 
+/**
+ * What is still owed on an order, as a filter.
+ *
+ *   unpaid   nothing has been captured at all
+ *   partial  something has, but not all of it — the one worth having
+ *   due      unpaid or partial: anything with money outstanding
+ *   paid     nothing left to collect
+ *
+ * Distinct from CafePayment.status, which records what the payment ROW
+ * says rather than what the arithmetic says. The two disagree in
+ * exactly the cases that matter: an order part-settled in cash carries
+ * instalments the payment row knows nothing about, and a status
+ * corrected by hand can claim COMPLETED over a balance. The money is
+ * the truth, so this filters on the money.
+ */
+export type CafeDueFilter = "unpaid" | "partial" | "due" | "paid";
+
 export async function getCafeOrders(
   filters?: {
     date?: string;
     status?: CafeOrderStatus;
     search?: string;
     page?: number;
+    due?: CafeDueFilter;
   },
 ) {
   await requireCafeAdmin();
@@ -88,6 +106,46 @@ export async function getCafeOrders(
       { user: { name: { contains: filters.search, mode: "insensitive" } } },
       { user: { phone: { contains: filters.search, mode: "insensitive" } } },
     ];
+  }
+
+  // The outstanding balance is arithmetic over three tables, not a
+  // column, so it cannot go in a Prisma `where`. Filtering it in JS
+  // after `take: 20` would filter only the page already fetched and
+  // report a total for the unfiltered set — a list that says "47
+  // orders" and shows three. So when this filter is on, SQL decides
+  // which ids qualify and Prisma then loads exactly those.
+  if (filters?.due) {
+    const due = filters.due;
+    // Rounded to the paisa before comparing. Float sums leave
+    // balances like 0.0000000001 that are nobody's debt, and without
+    // this an order would sit in "has a balance" forever.
+    const rows = await db.$queryRaw<{ id: string }[]>`
+      WITH money AS (
+        SELECT o.id,
+               o."totalAmount" AS total,
+               COALESCE((SELECT p.amount FROM "CafePayment" p
+                          WHERE p."orderId" = o.id
+                            AND p.status IN ('COMPLETED', 'PARTIAL')), 0)
+             + COALESCE((SELECT SUM(s.amount) FROM "CafeOrderSettlement" s
+                          WHERE s."orderId" = o.id), 0) AS captured
+        FROM "CafeOrder" o
+        WHERE o.status <> 'PENDING_PAYMENT'
+      )
+      SELECT id FROM money
+      WHERE CASE ${due}
+        WHEN 'paid'    THEN ROUND((total - captured)::numeric, 2) <= 0
+        WHEN 'due'     THEN ROUND((total - captured)::numeric, 2) > 0
+        -- Nothing captured at all, as opposed to some of it.
+        WHEN 'unpaid'  THEN ROUND((total - captured)::numeric, 2) > 0
+                            AND ROUND(captured::numeric, 2) <= 0
+        -- Part paid: money has come in, and money is still owed. The
+        -- case this filter exists for.
+        WHEN 'partial' THEN ROUND((total - captured)::numeric, 2) > 0
+                            AND ROUND(captured::numeric, 2) > 0
+        ELSE TRUE
+      END
+    `;
+    where.id = { in: rows.map((r) => r.id) };
   }
 
   const [orders, total] = await Promise.all([

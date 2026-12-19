@@ -3,6 +3,7 @@
 import { requireAdmin } from "@/lib/admin-auth";
 import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
+import { planRegisterOrders } from "@/lib/cafe-register/order-plan";
 import {
   extractRegisterPage,
   learnFromPage,
@@ -122,6 +123,14 @@ export async function confirmRegisterOrders(input: {
    * midday IST on the chosen day; see istNoonUtc.
    */
   orderDate?: string;
+  /**
+   * How to file the page. "per-row" is one order per line, which is
+   * what the book literally records; "combined" is one order for the
+   * whole page, which is how this venue's cafe orders have actually
+   * been kept. Defaults to per-row, the behaviour before the choice
+   * existed. See lib/cafe-register/order-plan.ts.
+   */
+  grouping?: "per-row" | "combined";
 }): Promise<{
   success: boolean;
   created: number;
@@ -152,20 +161,30 @@ export async function confirmRegisterOrders(input: {
   // mistake easier next time.
   const madeIt: ConfirmRow[] = [];
 
-  for (const row of rows) {
+  const plan = planRegisterOrders(rows, input.grouping ?? "per-row");
+
+  for (const order of plan) {
     try {
       const res = await adminCreateCafeOrder({
-        items: [{ cafeItemId: row.cafeItemId, quantity: row.qty }],
-        paymentMethod: row.payment,
+        items: order.items,
+        paymentMethod: order.payment,
         orderDate: input.orderDate,
       });
-      // Each row is its own order, created one at a time on purpose: a
-      // page of twelve sales must not become all-or-nothing, and a
-      // single unavailable item should not cost the other eleven.
+      // Created one at a time on purpose, in BOTH modes: a page of
+      // twelve sales must not become all-or-nothing, and a single
+      // unavailable item should not cost the other eleven.
+      //
+      // The unit of failure differs with the mode, and that is the
+      // honest trade rather than an oversight. Per row, one bad item
+      // loses one sale. Combined, it loses that payment method's whole
+      // group — because the order is the thing being created, and
+      // there is no half of it to keep. `failed` therefore counts
+      // ORDERS not made, and the rows in a failed group are left
+      // untaught.
       if ((res as { success?: boolean })?.success === false) failed++;
       else {
         created++;
-        madeIt.push(row);
+        madeIt.push(...order.rows);
         const id = (res as { order?: { id?: string } })?.order?.id;
         if (id) orderIds.push(id);
       }
@@ -303,4 +322,107 @@ export async function deleteCafeAlias(
   }
   revalidatePath("/admin/cafe-register");
   return { success: true };
+}
+
+export interface RegisterUploadRow {
+  id: string;
+  createdAt: Date;
+  rowCount: number;
+  autoMatchedCount: number;
+  correctedCount: number;
+  uploadedBy: string | null;
+  error: string | null;
+  orders: {
+    id: string;
+    orderNumber: string;
+    totalAmount: number;
+    itemCount: number;
+    method: string | null;
+    createdAt: Date;
+  }[];
+  /** Orders this page made that have since been deleted. */
+  missingOrders: number;
+}
+
+/**
+ * Every page ever read, and what each one actually produced.
+ *
+ * The upload row already recorded `createdOrderIds` and nothing ever
+ * showed them, so "what did that page create?" could only be answered
+ * by scrolling the whole cafe-orders list and guessing by timestamp.
+ * That is the question anyone asks after confirming a page — above all
+ * after confirming one by mistake.
+ *
+ * Orders are looked up by id rather than trusted from the array, so a
+ * deleted order shows as missing instead of as a dangling id. A page
+ * whose orders were all removed is exactly the page someone needs to
+ * find.
+ */
+export async function listRegisterUploads(limit = 50): Promise<RegisterUploadRow[]> {
+  await requireAdmin(PERMISSION);
+
+  const uploads = await db.cafeRegisterUpload.findMany({
+    orderBy: { createdAt: "desc" },
+    take: limit,
+    select: {
+      id: true,
+      createdAt: true,
+      rowCount: true,
+      autoMatchedCount: true,
+      correctedCount: true,
+      createdOrderIds: true,
+      uploadedByAdminId: true,
+      error: true,
+    },
+  });
+
+  const orderIds = [...new Set(uploads.flatMap((u) => u.createdOrderIds))];
+  const adminIds = [...new Set(uploads.map((u) => u.uploadedByAdminId).filter(Boolean))] as string[];
+
+  const [orders, admins] = await Promise.all([
+    orderIds.length
+      ? db.cafeOrder.findMany({
+          where: { id: { in: orderIds } },
+          select: {
+            id: true,
+            orderNumber: true,
+            totalAmount: true,
+            createdAt: true,
+            payment: { select: { method: true } },
+            _count: { select: { items: true } },
+          },
+        })
+      : [],
+    adminIds.length
+      ? db.adminUser.findMany({
+          where: { id: { in: adminIds } },
+          select: { id: true, username: true },
+        })
+      : [],
+  ]);
+
+  const byId = new Map(orders.map((o) => [o.id, o]));
+  const adminName = new Map(admins.map((a) => [a.id, a.username]));
+
+  return uploads.map((u) => {
+    const found = u.createdOrderIds.map((id) => byId.get(id)).filter(Boolean);
+    return {
+      id: u.id,
+      createdAt: u.createdAt,
+      rowCount: u.rowCount,
+      autoMatchedCount: u.autoMatchedCount,
+      correctedCount: u.correctedCount,
+      uploadedBy: u.uploadedByAdminId ? (adminName.get(u.uploadedByAdminId) ?? null) : null,
+      error: u.error,
+      orders: found.map((o) => ({
+        id: o!.id,
+        orderNumber: o!.orderNumber,
+        totalAmount: o!.totalAmount,
+        itemCount: o!._count.items,
+        method: o!.payment?.method ?? null,
+        createdAt: o!.createdAt,
+      })),
+      missingOrders: u.createdOrderIds.length - found.length,
+    };
+  });
 }

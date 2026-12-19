@@ -1,4 +1,5 @@
 import { getCafeOrders, getCafeOrderStats } from "@/actions/admin-cafe-orders";
+import type { CafeDueFilter } from "@/actions/admin-cafe-orders";
 import { CafeOrdersClient } from "./cafe-orders-client";
 
 export default async function AdminCafeOrdersPage({
@@ -7,6 +8,7 @@ export default async function AdminCafeOrdersPage({
   searchParams: Promise<{
     status?: string;
     date?: string;
+    due?: string;
     search?: string;
     page?: string;
   }>;
@@ -21,6 +23,7 @@ export default async function AdminCafeOrdersPage({
     getCafeOrders({
       date: params.date || undefined,
       status: params.status as any,
+      due: (params.due || undefined) as CafeDueFilter | undefined,
       search: params.search,
       page: parseInt(params.page || "1"),
     }),
@@ -68,6 +71,7 @@ export default async function AdminCafeOrdersPage({
         totalPages={totalPages}
         currentPage={parseInt(params.page || "1")}
         currentStatus={params.status || ""}
+        currentDue={params.due || ""}
         currentDate={params.date || ""}
       />
     </div>
