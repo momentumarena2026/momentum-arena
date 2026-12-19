@@ -329,3 +329,64 @@ test("a small photo is told what is actually wrong with it", async () => {
   assert.match(out.warning ?? "", /original from the camera roll/);
   assert.doesNotMatch(out.warning ?? "", /flat/, "must not tell them to re-shoot a good photo");
 });
+
+// ── What the browser sends ──────────────────────────────────────────
+
+test("a portrait phone photo reaches the server wider than the reader works at", async () => {
+  // The bug this guards is invisible from the server: the page looked
+  // like it was sent a small photo, and the admin was told to send a
+  // better one. There was no better one. The browser capped the
+  // LONGEST side, which on a page photographed portrait is the
+  // height, so the width — the only dimension the reader measures
+  // anything in — fell wherever the aspect ratio left it.
+  const { fitForReader } = await import("../app/(admin)/admin/cafe-register/register-client");
+
+  // The common case: a modern phone, held upright.
+  const phone = fitForReader(3024, 4032);
+  assert.ok(
+    phone.width >= 1400,
+    `a 3024x4032 photo reached the reader at ${phone.width}px wide, under its 1400px working width`,
+  );
+
+  // Every portrait shape a phone produces, including the tall ones.
+  // The rule is not "always 1400" — a source narrower than that
+  // cannot reach it without inventing pixels, and the test below
+  // forbids that. The rule is that the width is never thrown away:
+  // what arrives is as wide as the source allows, up to the cap.
+  for (const [w, h] of [
+    [3024, 4032],
+    [2268, 4032],
+    [1080, 1920],
+    [4000, 3000],
+  ] as const) {
+    const got = fitForReader(w, h);
+    // Two properties, and between them they pin the behaviour without
+    // pinning the constants: never wider than the source (no invented
+    // pixels), and never narrower than the reader's working width
+    // when the source could supply it. A 9:16 photo is bounded by the
+    // height cap at 1913px rather than the width cap, which is fine —
+    // what must never happen is landing under 1400.
+    assert.ok(got.width <= w, `${w}x${h} was upscaled to ${got.width}px`);
+    if (w >= 1400) {
+      assert.ok(got.width >= 1400, `${w}x${h} reached the reader at only ${got.width}px wide`);
+    }
+    assert.ok(Math.abs(got.width / got.height - w / h) < 0.01, "aspect ratio must be preserved");
+  }
+});
+
+test("a photo already smaller than the cap is not stretched on the way out", async () => {
+  // Upscaling belongs on the server, where it is done knowingly to
+  // match the thresholds. Doing it here would inflate the upload with
+  // invented pixels and hide how small the original really was —
+  // which is the one fact the failure message depends on.
+  const { fitForReader } = await import("../app/(admin)/admin/cafe-register/register-client");
+  assert.deepEqual(fitForReader(720, 1280), { width: 720, height: 1280 });
+  assert.deepEqual(fitForReader(986, 1280), { width: 986, height: 1280 });
+});
+
+test("a very tall page cannot turn into an unbounded upload", async () => {
+  const { fitForReader } = await import("../app/(admin)/admin/cafe-register/register-client");
+  const tall = fitForReader(3000, 12000);
+  assert.ok(tall.height <= 3400, `height ${tall.height} is unbounded`);
+  assert.ok(tall.width * tall.height < 12_000_000, "too many pixels for one upload");
+});

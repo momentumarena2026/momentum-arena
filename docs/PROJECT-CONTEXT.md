@@ -1235,6 +1235,19 @@ Anything else means main has drifted — stop and investigate, do not push.
     720px the thinner dividers are one pixel wide and break under
     thresholding, so the reader finds four of six columns and warns.
 
+    **The browser's pre-upload downscale is capped on WIDTH, not on
+    the longest side** (`fitForReader` in `register-client.tsx`). A
+    register page is photographed portrait, so capping the longest
+    side caps the HEIGHT and lets the width fall wherever the aspect
+    ratio puts it: the old cap of 1800 handed a 3024x4032 phone photo
+    to the server at **1350px wide**, under the reader's own 1400px
+    working width. The failure was invisible from the server — the
+    page simply looked like it had been sent a small photo, and the
+    admin was told to send a better one when the browser was
+    throttling it on the way out. Bytes are not the constraint here
+    (`bodySizeLimit` is 6mb, and the expensive O(width²) pass runs on
+    the server's own 1400px copy), so the cap is generous.
+
     **A wrong segmentation is refused on the ITEM COLUMN'S WIDTH, not
     on how many columns were found.** Counting does not catch it:
     `assignRoles` reads three columns as item / qty / price perfectly
