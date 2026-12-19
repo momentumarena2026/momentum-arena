@@ -830,20 +830,43 @@ function SourceTag({
 }
 
 /**
- * Downscale in the browser before sending.
+ * How far to scale a photo before sending it.
  *
- * A modern phone photo is several megabytes and a server action has a
- * body limit, but the real reason is the reader's own cost: the
- * thresholding pass builds an integral image, so time grows with the
- * square of the width. The server works at 1400px and gains nothing
- * from being handed 4000.
+ * Bounded by WIDTH, not by the longest side, and that distinction is
+ * the whole point. A register page is a page: photographed portrait,
+ * taller than it is wide. Capping the longest side caps the HEIGHT,
+ * and the width — the only dimension the reader measures anything in —
+ * is left to fall wherever the aspect ratio puts it.
+ *
+ * The old cap of 1800 on the longest side handed a 3024x4032 phone
+ * photo to the server at 1350px wide. The reader works at 1400. So a
+ * perfect camera-roll original arrived BELOW the working width and
+ * was upscaled on arrival, while the admin was being told to send a
+ * better photograph. There was no better photograph to send; the
+ * browser was throttling it on the way out.
+ *
+ * Capped generously rather than exactly at 1400: the thresholding
+ * pass whose cost grows with the square of the width runs on the
+ * server's own 1400px copy, so extra pixels here cost upload bytes
+ * and a decode, not the expensive pass. Bytes we have — the body
+ * limit is 6mb. Detail in a one-pixel pen line we cannot get back.
  */
+export function fitForReader(
+  width: number,
+  height: number,
+): { width: number; height: number } {
+  const MAX_WIDTH = 2200;
+  // A bound on the other side too, so a panorama-tall photograph
+  // cannot turn into tens of megabytes on its own.
+  const MAX_HEIGHT = 3400;
+  const scale = Math.min(1, MAX_WIDTH / width, MAX_HEIGHT / height);
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
+
+/** Downscale in the browser before sending. See fitForReader. */
 async function shrinkToDataUrl(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
-  const maxSide = 1800;
-  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const w = Math.round(bitmap.width * scale);
-  const h = Math.round(bitmap.height * scale);
+  const { width: w, height: h } = fitForReader(bitmap.width, bitmap.height);
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;

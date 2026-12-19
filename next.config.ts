@@ -138,7 +138,10 @@ const nextConfig: NextConfig = {
     serverActions: {
       /**
        * A photographed register page is bigger than Next's 1 MB default.
-       * The browser already downscales to 1800px before sending, which
+       * The browser already downscales before sending (see
+       * fitForReader: capped on WIDTH at 2200, not on the longest
+       * side, because a register page is portrait and the reader
+       * measures everything in width), which
        * lands around 0.4–1.2 MB — right on the limit, so some phones
        * would work and others would fail with no pattern.
        *
