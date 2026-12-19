@@ -1300,6 +1300,27 @@ Anything else means main has drifted — stop and investigate, do not push.
     the LAST thing to reach for, since it is what keeps wrong answers
     out. Do not raise it to make a demo look better.
 
+    **The samples ship with the DEPLOY, not with a seed job.** The
+    screen read "Handwriting it knows (0)" on production while 114
+    samples sat in the tree, because `loadSamples` only ever read
+    `CafeCellSample` and the workflow that fills it needs repo-admin
+    rights (a `gh workflow run` returns 403). Rather than leave a
+    feature's whole promise behind a step nobody was going to take,
+    `lib/cafe-register/pipeline.ts` now folds
+    `prisma/seed-data/cafe-register-samples.json` in at read time,
+    resolving each ITEM's name+price against the live menu. Approved
+    samples still come first and still win; the bundled ones are
+    deduplicated on (kind, label, signature) so neither can out-vote
+    the other twice.
+
+    Two deliberate choices there. The JSON is **statically imported,
+    never `require`d** — a require that fails inside the bundle gets
+    swallowed by a try/catch and hands back an empty head start,
+    silently recreating the exact bug, whereas a static import fails
+    the build. And bundled samples are **not listed in the audit
+    panel**: they carry no crop, and a row you cannot eyeball does not
+    belong in a list whose entire point is that you can.
+
     Mechanically: `scripts/build-cafe-register-samples.ts` turns the
     committed pages plus `tests/fixtures/cafe-register/transcripts.json`
     into `prisma/seed-data/cafe-register-samples.json` using the SAME

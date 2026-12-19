@@ -2,6 +2,7 @@ import {
   getCafeMenuOptions,
   listCellSamples,
 } from "@/actions/admin-cafe-register";
+import { countBundledSamples } from "@/lib/cafe-register/pipeline";
 import { CafeRegisterClient } from "./register-client";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,10 @@ export default async function AdminCafeRegisterPage() {
     getCafeMenuOptions(),
     listCellSamples("ITEM"),
   ]);
+  // Counted against the live menu, not taken as a constant: an item
+  // renamed or repriced drops its head start, and the panel should say
+  // so rather than keep quoting the number in the file.
+  const builtIn = countBundledSamples(menu);
 
   return (
     <div className="space-y-6">
@@ -41,7 +46,7 @@ export default async function AdminCafeRegisterPage() {
         </p>
       </div>
 
-      <CafeRegisterClient menu={menu} samples={samples} />
+      <CafeRegisterClient menu={menu} samples={samples} builtIn={builtIn} />
     </div>
   );
 }

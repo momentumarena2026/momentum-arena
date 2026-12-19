@@ -14,6 +14,7 @@
  * So: each surface proves who the caller is, then hands the id here.
  */
 
+import BUNDLED from "../../prisma/seed-data/cafe-register-samples.json";
 import { db } from "@/lib/db";
 import { readRegisterPage, type ReadRow } from "./read";
 import {
@@ -87,7 +88,65 @@ export type StoredCell = {
   crop: string | null;
 };
 
-export async function loadSamples(): Promise<{
+/**
+ * The samples the reader ships with, before anyone has approved a page.
+ *
+ * Built from four photographed register pages by
+ * scripts/build-cafe-register-samples.ts and committed as JSON. They
+ * exist because the matcher learns ONLY from approved pages, so a
+ * fresh database knows nothing: every row arrives blank and the shop
+ * types its way through roughly seven pages before the screen starts
+ * filling itself in. That is a poor first impression of a feature whose
+ * whole promise is that it saves typing.
+ *
+ * Read from the repo rather than seeded into the database on purpose.
+ * A seeding job needs credentials and someone with the rights to run
+ * it, and until it is run the screen reads "Handwriting it knows (0)"
+ * with no hint that 114 samples are sitting in the tree. Shipping them
+ * with the deploy removes the step that was not happening.
+ *
+ * They carry NO crop image, so the audit panel keeps showing only what
+ * this venue actually approved — a built-in sample cannot be eyeballed
+ * the way an approved one can, and pretending otherwise would put
+ * unreviewable rows in a list whose point is that it is reviewable.
+ */
+type BundledSample = {
+  kind: "ITEM" | "PRICE" | "QTY";
+  label?: string;
+  itemName?: string;
+  itemPrice?: number;
+  version: number;
+  signature: string;
+};
+
+// Imported statically, not require()d. A require inside the bundle can
+// fail at runtime in ways a try/catch then swallows — which would hand
+// back an empty head start and silently recreate the very bug this
+// fixes, with the screen reading zero and nothing to show why. A static
+// import is resolved at build time: if the file is missing or
+// malformed, the build fails loudly instead.
+function bundledSamples(): BundledSample[] {
+  return BUNDLED.samples as BundledSample[];
+}
+
+/**
+ * How many built-in samples back this menu, for the audit panel to own
+ * up to. Resolving against the menu matters: an item renamed or
+ * repriced here silently drops its head start, and the panel should
+ * say 97 rather than 114 when that happens.
+ */
+export function countBundledSamples(menu: { name: string; price: number }[]): number {
+  const known = new Set(menu.map((m) => `${m.name.toLowerCase()}|${m.price}`));
+  return bundledSamples().filter(
+    (s) =>
+      s.version === SIGNATURE_VERSION &&
+      (s.kind !== "ITEM" || known.has(`${(s.itemName ?? "").toLowerCase()}|${s.itemPrice}`)),
+  ).length;
+}
+
+export async function loadSamples(
+  menu: { id: string; name: string; price: number }[],
+): Promise<{
   items: LabelledSample[];
   prices: LabelledSample[];
   quantities: LabelledSample[];
@@ -106,13 +165,42 @@ export async function loadSamples(): Promise<{
     prices: [] as LabelledSample[],
     quantities: [] as LabelledSample[],
   };
-  for (const r of rows) {
-    const signature = deserializeSignature(r.signature);
-    if (!signature) continue;
-    const sample = { label: r.label, signature };
-    if (r.kind === "ITEM") out.items.push(sample);
-    else if (r.kind === "PRICE") out.prices.push(sample);
-    else if (r.kind === "QTY") out.quantities.push(sample);
+  const seen = new Set<string>();
+  const add = (kind: string, label: string, raw: string) => {
+    // Deduplicated on (kind, label, signature). The matcher is a
+    // weighted vote, so a duplicate is not merely a wasted row — it
+    // lets one page out-vote the shop's whole history.
+    const key = `${kind}|${label}|${raw}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const signature = deserializeSignature(raw);
+    if (!signature) return;
+    const sample = { label, signature };
+    if (kind === "ITEM") out.items.push(sample);
+    else if (kind === "PRICE") out.prices.push(sample);
+    else if (kind === "QTY") out.quantities.push(sample);
+  };
+
+  // This venue's own approved pages first: they are this handwriting,
+  // on this register, and they beat anything shipped in the box.
+  for (const r of rows) add(r.kind, r.label, r.signature);
+
+  // Then the head start. ITEM labels are stored as CafeItem ids, which
+  // are per-environment cuids, so the bundled file carries each item's
+  // NAME AND PRICE and they are resolved against the live menu here.
+  // An item that no longer exists at that price is skipped rather than
+  // attached to whichever row now holds the name.
+  const byNamePrice = new Map(
+    menu.map((m) => [`${m.name.toLowerCase()}|${m.price}`, m.id]),
+  );
+  for (const b of bundledSamples()) {
+    if (b.version !== SIGNATURE_VERSION) continue;
+    if (b.kind === "ITEM") {
+      const id = byNamePrice.get(`${(b.itemName ?? "").toLowerCase()}|${b.itemPrice}`);
+      if (id) add("ITEM", id, b.signature);
+    } else if (b.label) {
+      add(b.kind, b.label, b.signature);
+    }
   }
   return out;
 }
@@ -174,7 +262,8 @@ export async function extractRegisterPage(
   imageDataUrl: string,
   adminId: string,
 ): Promise<ExtractResult> {
-  const [menu, samples] = await Promise.all([loadMenuWithHistory(), loadSamples()]);
+  const menu = await loadMenuWithHistory();
+  const samples = await loadSamples(menu);
   const byId = new Map(menu.map((m) => [m.id, m]));
 
   const read = await readRegisterPage(imageDataUrl, {

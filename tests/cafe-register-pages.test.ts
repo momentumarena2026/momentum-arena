@@ -199,3 +199,34 @@ test("the ambiguous line stays ambiguous, taught or not", () => {
   const labels = new Set(seeded().filter((s) => s.kind === "ITEM").map((s) => s.itemName));
   assert.ok(labels.has("Curls") && labels.has("Natkhat"), "both are taught where they ARE legible");
 });
+
+test("a fresh venue is not starting from nothing", () => {
+  // The screen said "Handwriting it knows (0)" on production while 114
+  // samples sat in the tree, because loadSamples only ever read the
+  // database and the job that fills it needs rights nobody had used.
+  // These are now shipped with the deploy, so the count is only zero
+  // if the file is.
+  const bundled = seeded();
+  assert.ok(bundled.length > 100, `expected the committed head start, got ${bundled.length}`);
+
+  // Every ITEM carries a name AND price rather than an id, because
+  // CafeItem ids are per-environment cuids — the single most repeated
+  // trap in this repo. An id here would resolve to nothing in
+  // production, or worse, to the wrong row.
+  for (const s of bundled.filter((x) => x.kind === "ITEM")) {
+    assert.ok(s.itemName, "an ITEM sample must name its item");
+    assert.ok(typeof s.itemPrice === "number", "and the price that disambiguates it");
+    assert.ok(!("cafeItemId" in s), "never an id");
+  }
+
+  // And all three cell kinds are taught. The price column is the one
+  // that matters most: it narrows every row to a handful of items, so
+  // a reader that cannot read prices cannot use what it knows about
+  // handwriting either.
+  for (const kind of ["ITEM", "PRICE", "QTY"]) {
+    assert.ok(
+      bundled.filter((s) => s.kind === kind).length > 10,
+      `${kind} needs a usable head start`,
+    );
+  }
+});
