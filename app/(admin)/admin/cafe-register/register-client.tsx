@@ -46,9 +46,13 @@ type MenuOption = { id: string; name: string; price: number; popularity?: number
 export function CafeRegisterClient({
   menu,
   samples,
+  builtIn,
 }: {
   menu: MenuOption[];
   samples: SampleRow[];
+  /** Samples shipped with the deploy, built from real register pages
+   *  in the repo. Not listed below: they carry no crop to eyeball. */
+  builtIn: number;
 }) {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -490,7 +494,8 @@ export function CafeRegisterClient({
       {/* ── What it has learned ──────────────────────────────────── */}
       <section className="space-y-3">
         <h2 className="text-lg font-semibold text-white">
-          Handwriting it knows <span className="text-zinc-500">({samples.length})</span>
+          Handwriting it knows{" "}
+          <span className="text-zinc-500">({samples.length + builtIn})</span>
         </h2>
         <p className="max-w-3xl text-sm text-zinc-400">
           Every row you approve stores that cell against the item you chose, and
@@ -499,9 +504,21 @@ export function CafeRegisterClient({
           written as. Remove one that is wrong and the reader stops learning
           from the mistake.
         </p>
+        {builtIn > 0 ? (
+          <p className="max-w-3xl text-sm text-zinc-500">
+            {builtIn} of these came built in, read off four pages of this
+            register kept with the code, so the first upload is not starting
+            from nothing. They are not shown below — there is no crop to
+            check them against, and a list you cannot audit does not belong
+            in one whose point is that you can. Your own approvals are added
+            on top and are preferred where they overlap.
+          </p>
+        ) : null}
         {samples.length === 0 ? (
           <p className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-6 text-sm text-zinc-500">
-            Nothing learned yet. Upload a page and approve it.
+            {builtIn > 0
+              ? "Nothing approved here yet — the built-in pages above are doing the reading. Approve a page and your own handwriting starts appearing here."
+              : "Nothing learned yet. Upload a page and approve it."}
           </p>
         ) : (
           <ul className="flex flex-wrap gap-2">
