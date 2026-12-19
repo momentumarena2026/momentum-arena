@@ -1235,6 +1235,45 @@ Anything else means main has drifted — stop and investigate, do not push.
     720px the thinner dividers are one pixel wide and break under
     thresholding, so the reader finds four of six columns and warns.
 
+    **A photographed register page BENDS, and that — not resolution —
+    is what defeated the reader** (`lib/cafe-register/dewarp.ts`). The
+    register is a bound diary shot by hand: the page curves out of the
+    spine and the camera is never square to it, so a rule drawn
+    straight on paper drifts sideways as it descends, by up to 80px on
+    a real page, and in BOTH directions at once (three rules drifting
+    right by 37/47/81px while two drift left by 16/24). A detector
+    that projects ink onto straight columns cannot see such a line at
+    all. The page was blamed on resolution twice and the admin asked
+    twice for a better photograph; three uploads at 720, 1013 and
+    1200+px failed identically, which is the proof — **a sharper
+    picture of a bent line is still a bent line.**
+
+    The repair traces each rule, fits a smooth curve to it, and
+    resamples so the curves become straight; then does the same
+    sideways, because straightening one axis alone leaves the row
+    ladder reading welded-together rows. Three things about it are
+    load-bearing and were each learned by getting them wrong:
+
+    - **It is a FALLBACK, never the main path.** Run unconditionally
+      over the four reference pages it turns three of them from six
+      columns into five. `findGrid` reads the page as-is first and
+      only straightens when that misses the expected column count,
+      accepting the second reading only if it lands closer.
+    - **Each traced path is smoothed before use.** The warp is exact
+      at every line, so it is exact about each line's jitter too: a
+      path that jumps where handwriting crosses it shears a band of
+      the page and tears the item text away from its own qty and
+      price. That is worse than the bug being fixed, because a crop of
+      the wrong row is saved to the learning store as a confirmed
+      example. Note the one test gap here: `smoothPath` has a unit
+      test, but nothing fails if `straightenAxis` stops calling it —
+      the shear is not cleanly separable in the grid numbers (14.1 vs
+      18.3 on a row-discontinuity measure).
+    - **A global smooth surface was tried and does not work.** It
+      cannot shear, but it leaves 15-22px of bend, and the columns
+      still are not found. Piecewise-between-smoothed-lines is the
+      combination that works.
+
     **The browser's pre-upload downscale is capped on WIDTH, not on
     the longest side** (`fitForReader` in `register-client.tsx`). A
     register page is photographed portrait, so capping the longest
