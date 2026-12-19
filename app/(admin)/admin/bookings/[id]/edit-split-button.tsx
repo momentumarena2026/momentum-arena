@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { updateRemainderSplit } from "@/actions/admin-booking";
+import { evaluateSplit } from "@/lib/collection-split";
 import { Pencil, CheckCircle2, Loader2, Tag } from "lucide-react";
 
 /**
@@ -72,59 +73,16 @@ export function EditSplitButton({
     );
   }
 
-  // An empty box means zero, in every column. It used to mean INVALID
-  // for cash and UPI, which disabled Save the moment the admin cleared
-  // a field to retype it -- with nothing on screen saying why.
-  const read = (raw: string) => {
-    if (raw.trim() === "") return { n: 0, valid: true };
-    const n = parseInt(raw, 10);
-    return { n: isNaN(n) ? 0 : n, valid: !isNaN(n) && n >= 0 };
-  };
-  const cash = read(cashStr);
-  const upi = read(upiStr);
-  const discount = read(discountStr);
-
-  const cashN = cash.n;
-  const upiN = upi.n;
-  const discountN = discount.n;
-  const sum = cashN + upiN + discountN;
-  const shortfall = venueTotal - sum;
-  const changed =
-    cashN !== initialCash ||
-    upiN !== initialUpi ||
-    discountN !== initialDiscount;
-  const canSubmit =
-    cash.valid &&
-    upi.valid &&
-    discount.valid &&
-    sum === venueTotal &&
-    cashN + upiN > 0 &&
-    changed;
-
-  /**
-   * Why Save is off.
-   *
-   * It used to be off with no explanation at all, and the only clue was
-   * a grey running total that reads like a label rather than a blocker.
-   * That is how a real correction got stuck: the admin had taken Rs.1,800
-   * on a Rs.2,000 booking, typed 1800 over the cash figure, and Save
-   * stayed dead. Every box looked right, so the screen looked broken.
-   *
-   * The rule itself is correct and stays: the three columns must add up
-   * to what the booking says was collected, or the books stop agreeing
-   * with themselves. What was missing is that the rule was never stated.
-   */
-  const reason = !cash.valid || !upi.valid || !discount.valid
-    ? "Enter whole rupee amounts, or leave a box empty for zero."
-    : cashN + upiN === 0
-    ? "Enter at least one collected amount."
-    : shortfall > 0
-    ? `Rs.${shortfall.toLocaleString("en-IN")} short of the Rs.${venueTotal.toLocaleString("en-IN")} this booking says was collected.`
-    : shortfall < 0
-    ? `Rs.${(-shortfall).toLocaleString("en-IN")} more than the Rs.${venueTotal.toLocaleString("en-IN")} this booking says was collected.`
-    : !changed
-    ? "Nothing has changed yet."
-    : null;
+  const { cashN, upiN, discountN, sum, shortfall, canSubmit, reason } =
+    evaluateSplit({
+      cashStr,
+      upiStr,
+      discountStr,
+      venueTotal,
+      initialCash,
+      initialUpi,
+      initialDiscount,
+    });
 
   return (
     <div className="mt-2 space-y-2 rounded-lg border border-zinc-700 bg-zinc-900/60 p-2.5">
