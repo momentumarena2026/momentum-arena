@@ -20,6 +20,7 @@
  * the only check that actually works on a bad photo.
  */
 
+import { straightenPage } from "./dewarp";
 import {
   binarize,
   columnInk,
@@ -365,7 +366,12 @@ export function withTableEdges(bin: Binary, rules: number[]): number[] {
   // A table edge is weaker than an internal rule — it is often just the
   // sheet against the desk — so it gets a lower bar than findColumnRules
   // uses, but still has to run down a real part of the page.
-  const edgeFloor = peak * 0.25;
+  let weakest = Infinity;
+  for (const r of rules) {
+    const v = r >= 0 && r < profile.length ? profile[r] : 0;
+    if (v < weakest) weakest = v;
+  }
+  const edgeFloor = Math.min(peak * 0.25, Number.isFinite(weakest) ? weakest * 0.22 : peak * 0.25);
 
   const bestIn = (from: number, to: number): number | null => {
     let bx = -1;
@@ -705,7 +711,44 @@ function hasWrittenItem(gray: Gray, rules: number[], row: Rect): boolean {
   return n > 0 && dark > n * 0.01;
 }
 
+/**
+ * Read the page as photographed; if that does not produce the
+ * expected table, straighten it and read it again.
+ *
+ * The order matters and is not an optimisation. Straightening
+ * resamples every pixel, and a page that was already square gains
+ * nothing and loses a little: run unconditionally over the four
+ * reference photographs it turns three of them from six columns into
+ * five. So the repair is offered only to a page that demonstrably
+ * needs repairing, and a page that reads correctly today reads
+ * exactly the same way tomorrow.
+ *
+ * The second reading has to EARN its place. It is accepted only when
+ * it lands closer to the expected column count, with the row count
+ * breaking a tie — never merely because it is different. A
+ * straightened page that reads no better is a page that did not need
+ * straightening.
+ */
 export function findGrid(
+  gray: Gray,
+  opts: { expectedColumns?: number } = {},
+): { grid: Grid; binary: Binary; gray: Gray } {
+  const first = readGridOnce(gray, opts);
+  const want = opts.expectedColumns ?? 0;
+  if (!want || first.grid.columnRules.length - 1 === want) return first;
+
+  const straightened = straightenPage(gray);
+  if (!straightened) return first;
+  const second = readGridOnce(straightened, opts);
+
+  const missBefore = Math.abs(first.grid.columnRules.length - 1 - want);
+  const missAfter = Math.abs(second.grid.columnRules.length - 1 - want);
+  if (missAfter < missBefore) return second;
+  if (missAfter === missBefore && second.grid.rows.length > first.grid.rows.length) return second;
+  return first;
+}
+
+function readGridOnce(
   gray: Gray,
   opts: { expectedColumns?: number } = {},
 ): { grid: Grid; binary: Binary; gray: Gray } {

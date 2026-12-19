@@ -261,18 +261,19 @@ test("a page that arrived through WhatsApp is still read", async () => {
   assert.ok(grid.rows.length >= 10, `found only ${grid.rows.length} rows, expected the page's 14`);
 });
 
-test("a page cut at the wrong columns is turned away, not half-served", async () => {
-  // The same 13 December page. Upscaling got its ROWS back, but three
-  // of the six columns are still missing at this resolution, and
-  // assignRoles reads three columns as item / qty / price — so "item"
-  // became Item, Qty, Price and Time together. Seventeen rows came
-  // back, every crop a strip of the whole row, every one of them "not
-  // recognised" with nothing in the crop to recognise.
+test("the bent page now reads, where this morning it was turned away", async () => {
+  // 13 December. This test asserted the opposite until the dewarp
+  // landed, and the change is the point rather than an inconvenience:
+  // the page was never a bad photograph. It is a bound diary shot by
+  // hand, so its rules bend — three drifting right by 37, 47 and 81
+  // pixels while two drift LEFT by 16 and 24 — and a reader that
+  // projects ink onto straight columns cannot see a bent line at all.
   //
-  // That is worse than a refusal, because it looks like work in
-  // progress: it invites the admin to retype a whole page by hand
-  // against a segmentation that is wrong. Better to say so and ask
-  // for the original.
+  // It was blamed on resolution twice and the admin was twice asked
+  // for a better photograph. Three uploads of this page at 720, 1013
+  // and over 1200 pixels wide all failed identically, which is the
+  // evidence that resolution was never the cause: a sharper picture
+  // of a bent line is still a bent line.
   const { readRegisterPage } = await import("../lib/cafe-register/read");
   const bytes = readFileSync(path.join(DIR, "2026-12-13-whatsapp.jpg"));
   const out = await readRegisterPage(`data:image/jpeg;base64,${bytes.toString("base64")}`, {
@@ -281,9 +282,41 @@ test("a page cut at the wrong columns is turned away, not half-served", async ()
     priceSamples: [],
     qtySamples: [],
   });
+  assert.equal(out.grid.columnRules.length - 1, 6, "all six columns");
+  assert.ok(out.rows.length >= 10, `only ${out.rows.length} rows from a page holding 14`);
+  assert.equal(out.warning, null, `still warning: ${out.warning}`);
+});
+
+test("a page whose columns really are wrong is still turned away", async () => {
+  // The item-width guard outlived the page it was written for, and
+  // needs its own case or it quietly stops working. Three rules wide
+  // apart: the first column spans 58% of the table, which is the
+  // signature of Item, Qty and Price having been missed and merged.
+  // Counting columns does not catch this — assignRoles reads three
+  // columns as item / qty / price perfectly happily — so the
+  // proportion is what the guard tests.
+  const { readRegisterPage } = await import("../lib/cafe-register/read");
+  const W = 1400;
+  const H = 1000;
+  const px = new Uint8Array(W * H).fill(245);
+  for (const x of [100, 800, 1300]) {
+    for (let y = 80; y < H - 80; y++) for (let d = 0; d < 3; d++) px[y * W + x + d] = 20;
+  }
+  for (let y = 150; y < H - 150; y += 60) {
+    for (let x = 100; x < 1300; x++) px[y * W + x] = 60;
+    for (let x = 140; x < 700; x += 3) for (let k = 0; k < 18; k++) px[(y + 12 + (x % 7)) * W + x + k] = 30;
+  }
+  const jpeg = await sharp(Buffer.from(px), { raw: { width: W, height: H, channels: 1 } })
+    .jpeg()
+    .toBuffer();
+  const out = await readRegisterPage(`data:image/jpeg;base64,${jpeg.toString("base64")}`, {
+    menu: MENU,
+    itemSamples: [],
+    priceSamples: [],
+    qtySamples: [],
+  });
   assert.equal(out.rows.length, 0, "must not offer rows cut from the wrong columns");
   assert.match(out.warning ?? "", /Couldn't separate the columns/);
-  assert.match(out.warning ?? "", /720px wide/, "name the real cause");
 });
 
 test("the four pages that segment correctly are not turned away", async () => {
@@ -389,4 +422,71 @@ test("a very tall page cannot turn into an unbounded upload", async () => {
   const tall = fitForReader(3000, 12000);
   assert.ok(tall.height <= 3400, `height ${tall.height} is unbounded`);
   assert.ok(tall.width * tall.height < 12_000_000, "too many pixels for one upload");
+});
+
+// ── Straightening a bent page ───────────────────────────────────────
+
+test("a traced rule is smoothed, so one bad step cannot shear the page", async () => {
+  // This property does not show up in the column and row counts — the
+  // page scores much the same either way — but it is the difference
+  // between a clean crop and a crop of the wrong row, so it is
+  // asserted on its own.
+  //
+  // The warp is exact at every traced line, which is what straightens
+  // the page, and is therefore also exact about each line's jitter. A
+  // path that JUMPS where handwriting crosses it gets reproduced
+  // faithfully and shears a band of the page sideways; on the first
+  // page this was tried on it tore the item text away from its own
+  // quantity and price. A crop like that does not merely fail — it is
+  // saved to the learning store as a confirmed example of whatever
+  // item the admin picks, teaching the reader a wrong answer for good.
+  const { smoothPath } = await import("../lib/cafe-register/dewarp");
+  const h = 1200;
+  const truth = (y: number) => 400 + 60 * Math.sin((y / h) * Math.PI);
+  const path = new Int32Array(h).fill(-1);
+  for (let y = 100; y < h - 100; y++) {
+    // A real rule, plus a 40px jump across one band, as a crossing
+    // stroke produces.
+    path[y] = Math.round(truth(y)) + (y > 600 && y < 660 ? 40 : 0);
+  }
+
+  const raw = path;
+  let worstRawStep = 0;
+  for (let y = 101; y < h - 100; y++) worstRawStep = Math.max(worstRawStep, Math.abs(raw[y] - raw[y - 1]));
+  assert.ok(worstRawStep >= 40, "the input must actually contain the jump");
+
+  const out = smoothPath(path, h);
+  let worstStep = 0;
+  for (let y = 101; y < h - 100; y++) {
+    if (out[y] < 0 || out[y - 1] < 0) continue;
+    worstStep = Math.max(worstStep, Math.abs(out[y] - out[y - 1]));
+  }
+  assert.ok(worstStep <= 2, `smoothed path still steps by ${worstStep}px`);
+
+  // And it must still be the same line — smoothing that threw the
+  // curve away would straighten nothing.
+  let worstErr = 0;
+  for (let y = 150; y < h - 150; y++) {
+    if (out[y] < 0) continue;
+    worstErr = Math.max(worstErr, Math.abs(out[y] - truth(y)));
+  }
+  assert.ok(worstErr < 12, `smoothed path drifted ${worstErr.toFixed(1)}px off the real curve`);
+});
+
+test("straightening is only attempted on a page that needs it", async () => {
+  // Resampling a page that is already square costs it a little: run
+  // unconditionally over these four it turns three of them from six
+  // columns into five. So the repair must be offered only to a page
+  // that demonstrably needs repairing, and these four must come back
+  // exactly as they did before the dewarp existed.
+  for (const [f, cols, rows] of [
+    ["2026-12-12-busy.jpg", 6, 18],
+    ["2026-12-12-busy-b.jpg", 6, 18],
+    ["2026-11-25-quiet.jpg", 6, 5],
+    ["2026-12-09-quiet.jpg", 6, 3],
+  ] as const) {
+    const { grid } = await read(f);
+    assert.equal(grid.columnRules.length - 1, cols, `${f} columns`);
+    assert.equal(grid.rows.length, rows, `${f} rows`);
+  }
 });
