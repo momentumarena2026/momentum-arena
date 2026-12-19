@@ -323,3 +323,106 @@ export async function deleteCafeAlias(
   revalidatePath("/admin/cafe-register");
   return { success: true };
 }
+
+export interface RegisterUploadRow {
+  id: string;
+  createdAt: Date;
+  rowCount: number;
+  autoMatchedCount: number;
+  correctedCount: number;
+  uploadedBy: string | null;
+  error: string | null;
+  orders: {
+    id: string;
+    orderNumber: string;
+    totalAmount: number;
+    itemCount: number;
+    method: string | null;
+    createdAt: Date;
+  }[];
+  /** Orders this page made that have since been deleted. */
+  missingOrders: number;
+}
+
+/**
+ * Every page ever read, and what each one actually produced.
+ *
+ * The upload row already recorded `createdOrderIds` and nothing ever
+ * showed them, so "what did that page create?" could only be answered
+ * by scrolling the whole cafe-orders list and guessing by timestamp.
+ * That is the question anyone asks after confirming a page — above all
+ * after confirming one by mistake.
+ *
+ * Orders are looked up by id rather than trusted from the array, so a
+ * deleted order shows as missing instead of as a dangling id. A page
+ * whose orders were all removed is exactly the page someone needs to
+ * find.
+ */
+export async function listRegisterUploads(limit = 50): Promise<RegisterUploadRow[]> {
+  await requireAdmin(PERMISSION);
+
+  const uploads = await db.cafeRegisterUpload.findMany({
+    orderBy: { createdAt: "desc" },
+    take: limit,
+    select: {
+      id: true,
+      createdAt: true,
+      rowCount: true,
+      autoMatchedCount: true,
+      correctedCount: true,
+      createdOrderIds: true,
+      uploadedByAdminId: true,
+      error: true,
+    },
+  });
+
+  const orderIds = [...new Set(uploads.flatMap((u) => u.createdOrderIds))];
+  const adminIds = [...new Set(uploads.map((u) => u.uploadedByAdminId).filter(Boolean))] as string[];
+
+  const [orders, admins] = await Promise.all([
+    orderIds.length
+      ? db.cafeOrder.findMany({
+          where: { id: { in: orderIds } },
+          select: {
+            id: true,
+            orderNumber: true,
+            totalAmount: true,
+            createdAt: true,
+            payment: { select: { method: true } },
+            _count: { select: { items: true } },
+          },
+        })
+      : [],
+    adminIds.length
+      ? db.adminUser.findMany({
+          where: { id: { in: adminIds } },
+          select: { id: true, username: true },
+        })
+      : [],
+  ]);
+
+  const byId = new Map(orders.map((o) => [o.id, o]));
+  const adminName = new Map(admins.map((a) => [a.id, a.username]));
+
+  return uploads.map((u) => {
+    const found = u.createdOrderIds.map((id) => byId.get(id)).filter(Boolean);
+    return {
+      id: u.id,
+      createdAt: u.createdAt,
+      rowCount: u.rowCount,
+      autoMatchedCount: u.autoMatchedCount,
+      correctedCount: u.correctedCount,
+      uploadedBy: u.uploadedByAdminId ? (adminName.get(u.uploadedByAdminId) ?? null) : null,
+      error: u.error,
+      orders: found.map((o) => ({
+        id: o!.id,
+        orderNumber: o!.orderNumber,
+        totalAmount: o!.totalAmount,
+        itemCount: o!._count.items,
+        method: o!.payment?.method ?? null,
+        createdAt: o!.createdAt,
+      })),
+      missingOrders: u.createdOrderIds.length - found.length,
+    };
+  });
+}
