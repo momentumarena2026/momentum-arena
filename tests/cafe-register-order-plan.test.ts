@@ -15,7 +15,9 @@ const row = (
   index: number,
   cafeItemId: string,
   qty: number,
-  payment: "CASH" | "UPI_QR" = "CASH",
+  // Takes PlanRow's own payment type rather than restating it, so
+  // adding an outcome to the reader cannot leave this helper behind.
+  payment: PlanRow["payment"] = "CASH",
 ): PlanRow => ({ index, cafeItemId, qty, payment });
 
 /** A quiet cash page: two Thums Up and a water bottle. */
