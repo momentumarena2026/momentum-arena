@@ -147,7 +147,9 @@ export function CafeRegisterClient({
   // balance to chase, so the count is called out before anything is
   // created rather than discovered in the orders list afterwards.
   const unpaid = ready.filter((r) => r.payment === "UNPAID");
-  const unpaidNoSlot = unpaid.filter((r) => !r.writtenTime).length;
+  // A due with neither slot nor sport cannot be placed against a
+  // booking at all, which is the state worth warning about.
+  const unpaidNoSlot = unpaid.filter((r) => !r.writtenTime || !r.sport).length;
 
   function create() {
     setError(null);
@@ -164,6 +166,7 @@ export function CafeRegisterClient({
             qty: r.qty,
             payment: r.payment as "CASH" | "UPI_QR" | "UNPAID",
             writtenTime: r.writtenTime ?? null,
+            sport: r.sport ?? null,
             writtenPrice: r.writtenPrice,
             corrected: corrected.has(i),
           })),
@@ -475,12 +478,38 @@ export function CafeRegisterClient({
                                 r.writtenTime ? "border-zinc-700" : "border-amber-500/60"
                               }`}
                             />
-                            {!r.writtenTime ? (
+                            {/* The (P)/(C)/(CP)/(F) tag at the end of
+                                the item cell. A slot alone names
+                                nobody — the cricket ground, the
+                                football turf and the pickleball court
+                                can all be booked for the same hour —
+                                so this is the other half of the
+                                address. It is read off the item crop
+                                shown on this row: the reader matches
+                                cell shapes and never reads text, so
+                                it cannot pull the letters out itself. */}
+                            <select
+                              value={r.sport ?? ""}
+                              onChange={(e) => setRow(i, { sport: e.target.value || null })}
+                              className={`w-28 rounded border bg-zinc-950 px-2 py-1 text-xs text-white ${
+                                r.sport ? "border-zinc-700" : "border-amber-500/60"
+                              }`}
+                            >
+                              <option value="">— sport —</option>
+                              <option value="Pickleball">(P) Pickleball</option>
+                              <option value="Cricket">(C) Cricket</option>
+                              <option value="Football">(F) Football</option>
+                              <option value="Cricket + Pickleball">(CP) Cricket + Pickleball</option>
+                              <option value="Cricket + Football">(CF) Cricket + Football</option>
+                            </select>
+                            {!r.writtenTime || !r.sport ? (
                               <span className="flex items-center gap-1 text-[10px] leading-tight text-amber-300">
                                 <AlertTriangle size={10} className="shrink-0" />
-                                {r.timeHasInk
-                                  ? "Couldn't read the slot — type it so the due can be chased."
-                                  : "No slot written on this row."}
+                                {!r.writtenTime && r.timeHasInk
+                                  ? "Couldn't read the slot — read it off the page so the due can be chased."
+                                  : !r.writtenTime
+                                    ? "No slot written on this row."
+                                    : "Pick the sport from the tag on the item cell."}
                               </span>
                             ) : null}
                           </div>
@@ -616,7 +645,7 @@ export function CafeRegisterClient({
                 {unpaid.length} row{unpaid.length === 1 ? "" : "s"} had neither box
                 ticked — filed as money owed, not as a sale that was paid for.
                 {unpaidNoSlot > 0
-                  ? ` ${unpaidNoSlot} of them ${unpaidNoSlot === 1 ? "has" : "have"} no slot, so there is nothing to say whose due it is.`
+                  ? ` ${unpaidNoSlot} of them ${unpaidNoSlot === 1 ? "is" : "are"} missing a slot or a sport, so there is nothing to say whose due it is.`
                   : ""}
               </span>
             ) : null}

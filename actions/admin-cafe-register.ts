@@ -93,6 +93,13 @@ export interface ConfirmRow {
    */
   writtenTime?: string | null;
   /**
+   * The sport tag from the item cell — (P), (C), (CP), (F). A time
+   * alone does not name a customer: the cricket ground, the football
+   * turf and the pickleball court can all be booked for the same
+   * hour. Sport plus slot is how the register addresses somebody.
+   */
+  sport?: string | null;
+  /**
    * The figure written in the Price column, as the admin confirmed or
    * typed it. Not used for money — the order is priced from the menu —
    * but it is the LABEL for the price cell's descriptor, and so the
@@ -123,9 +130,18 @@ export interface ConfirmRow {
  * on WHO owes it — the register identifies a customer by the slot they
  * were playing, not by name.
  */
-function dueNote(rows: { writtenTime?: string | null }[]): string {
-  const slots = [...new Set(rows.map((r) => r.writtenTime).filter(Boolean))];
-  const where = slots.length ? ` Slot on the page: ${slots.join(", ")}.` : "";
+function dueNote(rows: { writtenTime?: string | null; sport?: string | null }[]): string {
+  // Slot and sport together, because neither alone names anybody:
+  // several courts run the same hour, so "7–8 pm" could be any of
+  // three bookings, and "Pickleball" could be any hour of the day.
+  const who = [
+    ...new Set(
+      rows
+        .map((r) => [r.sport, r.writtenTime].filter(Boolean).join(" "))
+        .filter((x) => x.length > 0),
+    ),
+  ];
+  const where = who.length ? ` Booked: ${who.join("; ")}.` : "";
   return (
     `Unpaid on the register — neither Cash nor Online was ticked for ` +
     `${rows.length} row${rows.length === 1 ? "" : "s"}.${where} ` +

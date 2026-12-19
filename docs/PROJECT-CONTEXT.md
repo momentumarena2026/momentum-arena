@@ -1208,6 +1208,21 @@ Anything else means main has drifted — stop and investigate, do not push.
     matter would pin the Neon compute awake and cost more than the rows
     it deletes (gotcha: see `docs/NEON-COMPUTE-COST.md`).
 
+    **The bracket tag on an item cell is a SPORT, not a giveaway.**
+    `(P)` pickleball, `(C)` cricket, `(F)` football, `(CP)` cricket +
+    pickleball, `(CF)` cricket + football. Confirmed with the venue,
+    and worth stating because the other reading was plausible and
+    expensive: `(F)` looks like "free" and `(C)` like "complimentary",
+    and a reader taught that would stop billing real sales. They exist
+    because several courts run the same hour — the cricket ground, the
+    football turf and the pickleball court can all be booked 7–8pm —
+    so **the register addresses a customer as sport + slot, never by
+    name**. That makes the tag the other half of "who owes this?" on an
+    unpaid row. `(CC)` appears on a real page, fits no pattern, and is
+    surfaced as unknown rather than guessed. The reader matches cell
+    SHAPES and never reads text, so it cannot extract the letters
+    itself — the admin reads them off the item crop already on screen.
+
     **A page can be filed as one order or as one per row**, and
     "combined" still splits by payment method. An order carries one
     payment method, so a mixed cash/online page cannot honestly be a

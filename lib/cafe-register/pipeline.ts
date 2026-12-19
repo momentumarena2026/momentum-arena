@@ -58,6 +58,14 @@ export interface ReviewRow {
   /** The slot, as the admin reads it off timeCrop. Never filled by
    *  the reader — see timeCrop for why it does not guess. */
   writtenTime: string | null;
+  /**
+   * The sport tag at the end of the item cell — (P), (C), (CP), (F) —
+   * which says WHICH booking bought this, since several courts run the
+   * same hour. Read by the admin off itemCrop, which is already on
+   * screen beside it; the reader matches cell SHAPES and never reads
+   * text, so it cannot pull the letters out on its own.
+   */
+  sport: string | null;
 }
 
 export interface ExtractResult {
@@ -306,6 +314,7 @@ export async function extractRegisterPage(
       timeCrop: r.timeCrop,
       timeHasInk: r.timeHasInk,
       writtenTime: null,
+      sport: null,
     };
   });
 
