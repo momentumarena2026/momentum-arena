@@ -1208,6 +1208,41 @@ Anything else means main has drifted — stop and investigate, do not push.
     matter would pin the Neon compute awake and cost more than the rows
     it deletes (gotcha: see `docs/NEON-COMPUTE-COST.md`).
 
+    **The reader's decode scales photos UP to 1400px, and the page
+    suite must mirror it.** Every threshold downstream is a pixel count
+    tuned at that working width — the binarize window is width/60, a
+    column rule has to run 12% of the height. The decode used to cap
+    the width (`withoutEnlargement: true`) rather than scale to it, so
+    a photo forwarded through WhatsApp (720px) was measured at half the
+    size every constant assumed: ONE column rule, zero rows, and an
+    outright refusal on a page that was photographed perfectly well.
+    Upscaling adds no detail; it puts the page at the size the
+    measurements were written for, which is the thing that was missing.
+    `tests/cafe-register-pages.test.ts` keeps its OWN copy of the
+    decode, commented "exactly as the live reader does" — **it is a
+    sync pair with `lib/cafe-register/read.ts` and two fixtures are
+    under 1400px**, so a change to one that skips the other silently
+    tests a decode production does not run.
+
+    Two things tried and REVERTED, so they are not tried again blind:
+    measuring the rule threshold against the median of candidate lines
+    instead of the tallest, and scoring columns by longest unbroken run
+    (`columnRun`) instead of total ink. The second is the better idea
+    on paper — total ink cannot tell a ruled line from a column passing
+    through fourteen rows of handwriting — but both broke three
+    real-photograph tests and neither recovered the missing columns on
+    the page that prompted them. The honest limit is resolution: at
+    720px the thinner dividers are one pixel wide and break under
+    thresholding, so the reader finds four of six columns and warns.
+
+    **An error message that misdiagnoses costs more than a vague one.**
+    "Shoot the page flat and filling the frame" was the advice on a
+    photo that was already flat and already filled the frame; the cause
+    was compression, which re-shooting cannot fix. A small source now
+    gets told its own pixel width and asked for the camera-roll
+    original. Generic advice sends people to redo the one thing that
+    was never wrong.
+
     **The bracket tag on an item cell is a SPORT, not a giveaway.**
     `(P)` pickleball, `(C)` cricket, `(F)` football, `(CP)` cricket +
     pickleball, `(CF)` cricket + football. Confirmed with the venue,

@@ -42,7 +42,11 @@ async function read(file: string) {
   const { data, info } = await sharp(path.join(DIR, file))
     .rotate()
     .greyscale()
-    .resize({ width: 1400, withoutEnlargement: true })
+    // Mirrors read.ts: scaled TO 1400, not capped at it. Two of these
+    // fixtures are under that width, and the thresholds downstream are
+    // pixel counts tuned at 1400 — a helper that stopped short of it
+    // would be testing a decode the live reader no longer performs.
+    .resize({ width: 1400 })
     .raw()
     .toBuffer({ resolveWithObject: true });
   const gray: Gray = { data: new Uint8Array(data), width: info.width, height: info.height };
@@ -229,4 +233,52 @@ test("a fresh venue is not starting from nothing", () => {
       `${kind} needs a usable head start`,
     );
   }
+});
+
+test("a page that arrived through WhatsApp is still read", async () => {
+  // 13 December 2026, 720px wide. The admin photographed it straight,
+  // flat and filling the frame, and the reader refused it outright:
+  // ONE column rule, zero rows, "couldn't find the ruled columns".
+  //
+  // Nothing was wrong with the photograph. The thresholds downstream
+  // are pixel counts tuned at a 1400px working width -- the binarize
+  // window is width/60, a rule has to run 12% of the height -- and the
+  // decode capped the width instead of scaling to it, so a small photo
+  // was measured at roughly half the size every constant assumed.
+  // Upscaling adds no detail; it puts the page at the size the
+  // measurements were written for.
+  //
+  // The numbers below are deliberately weak. This page is genuinely
+  // hard -- compression leaves the thinner dividers broken, and the
+  // reader finds four of its six columns -- so the test holds the line
+  // that matters, which is that a legible page is not REFUSED. Raise
+  // these if the detector improves; do not lower them.
+  const { grid } = await read("2026-12-13-whatsapp.jpg");
+  assert.ok(
+    grid.columnRules.length >= 3,
+    `refused the page: ${grid.columnRules.length} column rules`,
+  );
+  assert.ok(grid.rows.length >= 10, `found only ${grid.rows.length} rows, expected the page's 14`);
+});
+
+test("a small photo is told what is actually wrong with it", async () => {
+  // The old advice -- shoot it flat, fill the frame -- was worse than
+  // useless here: the admin had done both. Re-shooting cannot fix
+  // compression, so sending them to re-shoot wastes the one thing they
+  // could have done instead, which is send the original.
+  const { readRegisterPage: read_ } = await import("../lib/cafe-register/read");
+  const tiny = await sharp({
+    create: { width: 300, height: 400, channels: 3, background: { r: 250, g: 250, b: 250 } },
+  })
+    .jpeg()
+    .toBuffer();
+  const out = await read_(`data:image/jpeg;base64,${tiny.toString("base64")}`, {
+    menu: MENU,
+    itemSamples: [],
+    priceSamples: [],
+    qtySamples: [],
+  });
+  assert.match(out.warning ?? "", /300px wide/);
+  assert.match(out.warning ?? "", /original from the camera roll/);
+  assert.doesNotMatch(out.warning ?? "", /flat/, "must not tell them to re-shoot a good photo");
 });

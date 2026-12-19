@@ -202,8 +202,17 @@ export async function readRegisterPage(
   }
 
   let gray: Gray;
+  // The width as photographed, kept so a failure can tell the admin
+  // which thing to change. See the advice below the grid check.
+  let sourceWidth = 0;
   try {
-    const { data, info } = await sharpFn(Buffer.from(base64, "base64"))
+    const bytes = Buffer.from(base64, "base64");
+    try {
+      sourceWidth = (await sharpFn(bytes).metadata()).width ?? 0;
+    } catch {
+      // Not worth failing the read over: it only shapes the advice.
+    }
+    const { data, info } = await sharpFn(bytes)
       // EXIF orientation first. A phone photograph is very often stored
       // sideways with a rotation flag, and every geometric rule below
       // assumes the rules run down the page — without this the column
@@ -211,7 +220,17 @@ export async function readRegisterPage(
       // and finds nothing at all.
       .rotate()
       .greyscale()
-      .resize({ width: WORK_WIDTH, withoutEnlargement: true })
+      // Scaled TO this width, not merely capped at it. A phone photo
+      // that reached us through WhatsApp arrives about 720px wide, and
+      // every threshold below is a pixel count tuned at WORK_WIDTH:
+      // the binarize window is width/60, a rule has to run 12% of the
+      // height. At half the intended size a real page returned ONE
+      // column rule and no rows at all, which the admin saw as
+      // "couldn't find the ruled columns" on a photograph that was
+      // perfectly legible. Upscaling adds no detail, but it puts the
+      // page at the size the measurements were written for, which is
+      // the thing that was actually missing.
+      .resize({ width: WORK_WIDTH })
       .raw()
       .toBuffer({ resolveWithObject: true });
     gray = { data: new Uint8Array(data), width: info.width, height: info.height };
@@ -238,8 +257,22 @@ export async function readRegisterPage(
   const columnRules = grid.columnRules;
 
   if (columnRules.length < 3) {
+    // Name the likeliest cause rather than listing everything the
+    // admin might have done wrong. The generic advice -- shoot it flat,
+    // fill the frame -- is worse than useless on a photo that was
+    // already flat and already filled the frame, which is exactly the
+    // case that produced this message in practice: a page sent through
+    // WhatsApp, re-encoded down to 720px, where the pen rules are a
+    // single pixel wide and break up under thresholding. Nothing about
+    // how it was shot would have helped; the compression did it, and
+    // telling someone to re-shoot a good photograph sends them to do
+    // the one thing that cannot fix it.
     const r = empty(
-      "Couldn't find the ruled columns. Shoot the page flat and filling the frame, with the pen lines visible.",
+      sourceWidth > 0 && sourceWidth < 1200
+        ? `Couldn't find the ruled columns, and this photo is only ${sourceWidth}px wide — ` +
+          `too small for the pen lines to survive. Send the original from the camera roll ` +
+          `rather than one forwarded through WhatsApp, which shrinks it.`
+        : "Couldn't find the ruled columns. Shoot the page flat and filling the frame, with the pen lines visible.",
     );
     r.pagePng = await toPng(sharpFn, straight);
     return r;
