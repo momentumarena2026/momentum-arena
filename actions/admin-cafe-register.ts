@@ -84,7 +84,14 @@ export interface ConfirmRow {
   index: number;
   cafeItemId: string;
   qty: number;
-  payment: "CASH" | "UPI_QR";
+  payment: "CASH" | "UPI_QR" | "UNPAID";
+  /**
+   * The booking slot the admin read off the Time cell, for an unpaid
+   * row. The register names a customer by when they were playing
+   * rather than by name, so this is the only handle on who owes the
+   * money. Null on a paid row, where nobody needs it.
+   */
+  writtenTime?: string | null;
   /**
    * The figure written in the Price column, as the admin confirmed or
    * typed it. Not used for money — the order is priced from the menu —
@@ -107,6 +114,25 @@ export interface ConfirmRow {
  * Orders go through adminCreateCafeOrder, the same path the walk-in POS
  * uses. Nothing about payments, totals or stock is reimplemented here.
  */
+/**
+ * The note left on an unpaid register order.
+ *
+ * Written so somebody reading the order a week later knows why it is
+ * outstanding without going back to the paper. The time column is
+ * included when the page carried one, because that is the only handle
+ * on WHO owes it — the register identifies a customer by the slot they
+ * were playing, not by name.
+ */
+function dueNote(rows: { writtenTime?: string | null }[]): string {
+  const slots = [...new Set(rows.map((r) => r.writtenTime).filter(Boolean))];
+  const where = slots.length ? ` Slot on the page: ${slots.join(", ")}.` : "";
+  return (
+    `Unpaid on the register — neither Cash nor Online was ticked for ` +
+    `${rows.length} row${rows.length === 1 ? "" : "s"}.${where} ` +
+    `Collect at the venue.`
+  );
+}
+
 export async function confirmRegisterOrders(input: {
   uploadId: string | null;
   rows: ConfirmRow[];
@@ -165,9 +191,25 @@ export async function confirmRegisterOrders(input: {
 
   for (const order of plan) {
     try {
+      // An UNPAID group is filed as "took the food, pays later": the
+      // order is real, the stock moves, and the whole total becomes a
+      // balance the admin can chase. adminCreateCafeOrder lands that
+      // as PARTIAL/0 rather than PENDING on purpose — PENDING is the
+      // abandoned-checkout state and is excluded from the who-owes-us
+      // list, so a genuine counter due filed under it would never be
+      // chased. See collectLater there.
+      //
+      // A payment METHOD is still required by the signature even when
+      // nothing was collected, and nothing is collected here, so the
+      // value is inert. CASH is passed as the placeholder because that
+      // is what a counter due is settled in when somebody finally pays
+      // it at the till.
+      const unpaid = order.payment === "UNPAID";
       const res = await adminCreateCafeOrder({
         items: order.items,
-        paymentMethod: order.payment,
+        paymentMethod: unpaid ? "CASH" : (order.payment as "CASH" | "UPI_QR"),
+        collectLater: unpaid || undefined,
+        note: unpaid ? dueNote(order.rows) : undefined,
         orderDate: input.orderDate,
       });
       // Created one at a time on purpose, in BOTH modes: a page of

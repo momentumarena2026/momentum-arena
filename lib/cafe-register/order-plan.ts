@@ -22,11 +22,18 @@ export type PlanRow = {
   index: number;
   cafeItemId: string;
   qty: number;
-  payment: "CASH" | "UPI_QR";
+  /**
+   * "UNPAID" is a real outcome, not a missing value: both tick boxes
+   * on the page are empty, so the sale happened and nobody has paid
+   * for it. It groups separately from Cash and Online for the same
+   * reason they group separately from each other — it is a different
+   * statement about where the money is.
+   */
+  payment: "CASH" | "UPI_QR" | "UNPAID";
 };
 
 export type PlannedOrder<T extends PlanRow> = {
-  payment: "CASH" | "UPI_QR";
+  payment: "CASH" | "UPI_QR" | "UNPAID";
   items: { cafeItemId: string; quantity: number }[];
   /** The rows this order was built from, for learning and reporting. */
   rows: T[];
@@ -56,7 +63,7 @@ export function planRegisterOrders<T extends PlanRow>(
 
   // Insertion-ordered, so the orders come out in the order the page
   // was written rather than in whatever order a hash happens to give.
-  const groups = new Map<"CASH" | "UPI_QR", PlannedOrder<T>>();
+  const groups = new Map<"CASH" | "UPI_QR" | "UNPAID", PlannedOrder<T>>();
   for (const r of rows) {
     let g = groups.get(r.payment);
     if (!g) {

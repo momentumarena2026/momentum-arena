@@ -103,3 +103,56 @@ test("an empty page plans nothing, either way", () => {
   assert.deepEqual(planRegisterOrders([], "combined"), []);
   assert.deepEqual(planRegisterOrders([], "per-row"), []);
 });
+
+// ---------------------------------------------------------------------------
+// Rows nobody paid for.
+// ---------------------------------------------------------------------------
+
+test("unpaid rows group on their own, never folded into a paid order", () => {
+  // The failure this guards against is silent and expensive: an unpaid
+  // sale swept into the cash order records money the till never took,
+  // and the debt disappears.
+  const rows = [
+    row(0, "water", 1, "CASH"),
+    row(1, "lays", 1, "UNPAID"),
+    row(2, "water", 2, "UNPAID"),
+    row(3, "maggi", 1, "CASH"),
+  ];
+  const plan = planRegisterOrders(rows, "combined");
+  assert.equal(plan.length, 2, "one paid order, one owed");
+
+  const owed = plan.find((p) => p.payment === "UNPAID")!;
+  const cash = plan.find((p) => p.payment === "CASH")!;
+  assert.deepEqual(owed.items, [
+    { cafeItemId: "lays", quantity: 1 },
+    { cafeItemId: "water", quantity: 2 },
+  ]);
+  assert.deepEqual(cash.items, [
+    { cafeItemId: "water", quantity: 1 },
+    { cafeItemId: "maggi", quantity: 1 },
+  ]);
+  // The water appears in both, and must NOT have been merged across
+  // them — one bottle was paid for and two were not.
+  assert.equal(
+    owed.items.find((i) => i.cafeItemId === "water")!.quantity +
+      cash.items.find((i) => i.cafeItemId === "water")!.quantity,
+    3,
+  );
+});
+
+test("per row, an unpaid line stays its own debt", () => {
+  const plan = planRegisterOrders([row(0, "water", 1, "UNPAID")], "per-row");
+  assert.equal(plan.length, 1);
+  assert.equal(plan[0].payment, "UNPAID");
+});
+
+test("a page where nothing was paid is still filed", () => {
+  // Not an error state. It is a page of sales on credit, and the
+  // orders have to exist for the money to be chaseable at all.
+  const plan = planRegisterOrders(
+    [row(0, "water", 1, "UNPAID"), row(1, "water", 1, "UNPAID")],
+    "combined",
+  );
+  assert.equal(plan.length, 1);
+  assert.deepEqual(plan[0].items, [{ cafeItemId: "water", quantity: 2 }]);
+});
