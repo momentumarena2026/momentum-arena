@@ -216,7 +216,13 @@ test("a photo that is not a register comes back empty, with advice", async () =>
   const blank = new Uint8Array(W * H).fill(240);
   const res = await readRegisterPage(await asJpegDataUrl(blank), { menu: MENU, ...EMPTY });
   assert.equal(res.rows.length, 0);
-  assert.match(res.warning ?? "", /ruled columns/);
+  // Wording follows read.ts, which now says "separate the columns":
+  // the reader can find rules and still have them in the wrong
+  // places, and the advice has to cover both. What this test holds is
+  // the behaviour, not the sentence — empty, explained, and the page
+  // image returned so the admin can see what the reader saw.
+  assert.match(res.warning ?? "", /columns/);
+  assert.ok((res.warning ?? "").length > 40, "a bare error is not advice");
   // Still returns a page image: the admin has to see what it saw.
   assert.ok(res.pagePng);
 });

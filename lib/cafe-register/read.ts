@@ -256,7 +256,28 @@ export async function readRegisterPage(
   const { grid, binary: bin, gray: straight } = findGrid(gray, { expectedColumns: 6 });
   const columnRules = grid.columnRules;
 
-  if (columnRules.length < 3) {
+  // A first column that swallows half the table means the dividers
+  // between Item, Qty and Price were never found, and everything that
+  // follows is cut from the wrong places.
+  //
+  // Counting columns does not catch this on its own. The page that
+  // prompted the check came back with three columns, which
+  // assignRoles happily reads as item / qty / price -- so "item" was
+  // the Item, Qty, Price and Time columns together, every crop was a
+  // strip of the whole row, and all seventeen rows arrived "not
+  // recognised" with nothing to recognise them by. The admin is then
+  // invited to retype a whole page by hand against a segmentation
+  // that is wrong, which is worse than being turned away: it looks
+  // like work in progress rather than a failure.
+  //
+  // The proportion is the honest test, and it does not depend on
+  // guessing how many rules there should be. Measured across the four
+  // pages in the fixture set the item column runs 28-33% of the
+  // table; the mis-segmented page runs 63%. Nothing sits near the
+  // middle, so the bar sits there.
+  const span = columnRules[columnRules.length - 1] - columnRules[0];
+  const itemShare = span > 0 ? (columnRules[1] - columnRules[0]) / span : 1;
+  if (columnRules.length < 3 || itemShare > 0.45) {
     // Name the likeliest cause rather than listing everything the
     // admin might have done wrong. The generic advice -- shoot it flat,
     // fill the frame -- is worse than useless on a photo that was
@@ -269,10 +290,12 @@ export async function readRegisterPage(
     // the one thing that cannot fix it.
     const r = empty(
       sourceWidth > 0 && sourceWidth < 1200
-        ? `Couldn't find the ruled columns, and this photo is only ${sourceWidth}px wide — ` +
-          `too small for the pen lines to survive. Send the original from the camera roll ` +
-          `rather than one forwarded through WhatsApp, which shrinks it.`
-        : "Couldn't find the ruled columns. Shoot the page flat and filling the frame, with the pen lines visible.",
+        ? `Couldn't separate the columns, and this photo is only ${sourceWidth}px wide — ` +
+          `too small for the thinner pen lines to survive. Send the original from the ` +
+          `camera roll rather than a copy forwarded through WhatsApp, which shrinks it. ` +
+          `Nothing is shown below because the columns it did find are in the wrong ` +
+          `places, and the rows cut from them would be worse than useless.`
+        : "Couldn't separate the columns. Shoot the page flat and filling the frame, with the pen lines visible.",
     );
     r.pagePng = await toPng(sharpFn, straight);
     return r;

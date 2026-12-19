@@ -261,6 +261,53 @@ test("a page that arrived through WhatsApp is still read", async () => {
   assert.ok(grid.rows.length >= 10, `found only ${grid.rows.length} rows, expected the page's 14`);
 });
 
+test("a page cut at the wrong columns is turned away, not half-served", async () => {
+  // The same 13 December page. Upscaling got its ROWS back, but three
+  // of the six columns are still missing at this resolution, and
+  // assignRoles reads three columns as item / qty / price — so "item"
+  // became Item, Qty, Price and Time together. Seventeen rows came
+  // back, every crop a strip of the whole row, every one of them "not
+  // recognised" with nothing in the crop to recognise.
+  //
+  // That is worse than a refusal, because it looks like work in
+  // progress: it invites the admin to retype a whole page by hand
+  // against a segmentation that is wrong. Better to say so and ask
+  // for the original.
+  const { readRegisterPage } = await import("../lib/cafe-register/read");
+  const bytes = readFileSync(path.join(DIR, "2026-12-13-whatsapp.jpg"));
+  const out = await readRegisterPage(`data:image/jpeg;base64,${bytes.toString("base64")}`, {
+    menu: MENU,
+    itemSamples: [],
+    priceSamples: [],
+    qtySamples: [],
+  });
+  assert.equal(out.rows.length, 0, "must not offer rows cut from the wrong columns");
+  assert.match(out.warning ?? "", /Couldn't separate the columns/);
+  assert.match(out.warning ?? "", /720px wide/, "name the real cause");
+});
+
+test("the four pages that segment correctly are not turned away", async () => {
+  // The guard above is a proportion, so it has to be checked against
+  // every page known to be good — a bar set slightly too low would
+  // start refusing pages that read perfectly well today.
+  const { readRegisterPage } = await import("../lib/cafe-register/read");
+  for (const f of [
+    "2026-12-12-busy.jpg",
+    "2026-12-12-busy-b.jpg",
+    "2026-11-25-quiet.jpg",
+    "2026-12-09-quiet.jpg",
+  ]) {
+    const bytes = readFileSync(path.join(DIR, f));
+    const out = await readRegisterPage(`data:image/jpeg;base64,${bytes.toString("base64")}`, {
+      menu: MENU,
+      itemSamples: [],
+      priceSamples: [],
+      qtySamples: [],
+    });
+    assert.ok(out.rows.length > 0, `${f} was refused by the item-width guard`);
+  }
+});
+
 test("a small photo is told what is actually wrong with it", async () => {
   // The old advice -- shoot it flat, fill the frame -- was worse than
   // useless here: the admin had done both. Re-shooting cannot fix
