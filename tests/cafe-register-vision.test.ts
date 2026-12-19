@@ -33,6 +33,7 @@ import {
   rotateGray,
   rowCells,
   dropShortRows,
+  keepContiguousRun,
 } from "../lib/cafe-register/grid";
 import { assignRoles } from "../lib/cafe-register/read";
 import {
@@ -897,4 +898,32 @@ test("too few rows to judge a pitch, so none are dropped", () => {
   // phantom, so the filter stands aside.
   const rows = [{ height: 9 }, { height: 36 }];
   assert.equal(dropShortRows(rows).length, 2, "left untouched");
+});
+
+test("a band stranded below the table is not one of its rows", () => {
+  // 12 December: seventeen sales on a 39px pitch, then the printed word
+  // "Notes" 234px below the last of them. It is real ink and passes any
+  // darkness test, so it is excluded by WHERE it is instead.
+  const rows = Array.from({ length: 18 }, (_, i) => ({ y: 327 + i * 39, height: 29 }));
+  const withStraggler = [...rows, { y: 1224, height: 29 }];
+  assert.equal(keepContiguousRun(withStraggler).length, 18, "the straggler is dropped");
+  assert.equal(keepContiguousRun(rows).length, 18, "an unbroken table is untouched");
+});
+
+test("the table is chosen by height, not by how many bands are packed together", () => {
+  // Two spurious bands sitting side by side must not outvote a real
+  // table further up the page, which is why the run is scored on total
+  // height rather than on row count.
+  const table = Array.from({ length: 5 }, (_, i) => ({ y: 100 + i * 40, height: 36 }));
+  const noise = [
+    { y: 900, height: 6 },
+    { y: 940, height: 6 },
+    { y: 980, height: 6 },
+    { y: 1020, height: 6 },
+    { y: 1060, height: 6 },
+    { y: 1100, height: 6 },
+  ];
+  const kept = keepContiguousRun([...table, ...noise]);
+  assert.equal(kept.length, 5, "the real table wins");
+  assert.equal(kept[0].y, 100, "and it is the right block");
 });

@@ -1191,6 +1191,129 @@ Anything else means main has drifted — stop and investigate, do not push.
     (gotcha 40). The rule still binds `lib/booking-bot/llm.ts`, which
     is still on Groq.
 
+46. **A shortfall on a collected booking is OWED, not discounted —
+    and the form that could not say so.** Reported from the floor: a
+    ₹2,000 booking where only ₹1,800 was taken. The admin opened "Edit
+    collection split", typed 1800 over the cash figure, and Save stayed
+    dead with nothing on screen saying why.
+
+    Two separate faults, and the second is the expensive one.
+
+    **The form never stated its rule.** It required Cash + UPI +
+    Discount to equal the venue's share, and the only clue was a
+    running total in grey that reads as a label, not as the thing
+    blocking the button. A disabled control that will not say what it
+    wants is indistinguishable from a broken screen. It now gives the
+    reason, and an empty Cash or UPI box means zero rather than
+    INVALID — that one killed Save mid-keystroke on the way to *every*
+    edit, since clearing a field to retype it was enough.
+
+    **The rule itself was wrong, in a way that quietly loses money.**
+    Demanding the full sum made the commonest correction unenterable,
+    so the only route was to record a discount the venue never gave —
+    writing off ₹200 the customer still owed. A shortfall now reopens
+    the balance instead. **The distinction is the rule to keep:**
+
+    - **A discount** lowers `Booking.totalAmount`. The venue chose to
+      give it up, so the booking is worth less and nothing is owed.
+    - **A shortfall** does not. The money has not arrived; the booking
+      is worth exactly what it was and the gap goes back to
+      `remainingAmount` with status `PARTIAL`.
+
+    Both record the same ₹1,800 in the till. Only one keeps the ₹200 as
+    something somebody still has to pay. **Owed is the default** —
+    the opposite default loses receivables silently and nobody finds
+    out. Absorbing it is a deliberate one-tap opt-in. Over-counting is
+    still refused: that is a typo, not a correction, and there is
+    nowhere honest for the extra to go.
+
+    `confirmedAt` is deliberately NOT cleared when a balance reopens.
+    Every cash-basis figure buckets on it, and the money that did
+    arrive arrived when it arrived; clearing it would hide the ₹1,800
+    that is really in the till rather than correct the ₹200 that is
+    not. `Payment.amount` already fell by the delta, so those reports
+    read the right figure on the right day.
+
+    The arithmetic now lives in `lib/collection-split.ts`
+    (`evaluateSplit` for the button's gate, `planSplitCorrection` for
+    the money) rather than inside the component and the transaction,
+    **because neither was testable where it sat** — which is how a
+    money rule this wrong survived in a reviewed, shipped path. Both
+    halves are covered by `tests/collection-split.test.ts`, verified by
+    reverting each: write the shortfall off as a discount again and
+    three tests fail by name.
+
+45. **Teaching the register reader from the book itself — and what
+    the first honest measurement of it says.** The reader learns only
+    when an admin confirms a page, so it shipped knowing nothing and
+    the shop had to type its way through roughly seven pages before
+    the screen began filling itself in. That cold start is now seeded
+    from real photographs, and the conventions of the book are written
+    down instead of being rediscovered.
+
+    **`lib/cafe-register/shorthand.ts` is the register's conventions as
+    code.** It is NOT used to read a page — there is no OCR and none is
+    wanted — it is the authority that turns a transcript into a menu
+    item when building training data. Four conventions, all recovered
+    by reading 42 photographed pages:
+
+    - **The price column is the LINE TOTAL, not the unit price.**
+      Confirmed on six independent lines (`WB x3 = 60`, `x4 = 80`,
+      `Burger Cheese x2 = 200` against a ₹100 burger).
+      `candidatesForLine` already divides by the quantity, so the
+      reader is right about this — but only once it can READ the
+      quantity, and until QTY is taught every row is taken as one unit
+      and a multi-item line is priced wrong. **That is why teaching QTY
+      matters far more than its two digits suggest.**
+    - **An item cell carries a trailing tag that is not the item**:
+      (P), (C), (CC), (CP), (F), (CF), or a Devanagari word
+      ("W.B कमेटी"). Its meaning is not needed; stripping it is.
+    - **The written name is not the menu name**, and the costly case is
+      "Coke" — which the staff write for the ₹20 Coca Cola, while the
+      menu also holds a different row literally called "Coke" at ₹40.
+      Matching written text against menu names directly gets that one
+      wrong every time, silently, for twice the money.
+    - **The price picks between same-named items**, and where it
+      cannot — "Chips" against ₹60 is both Curls and Natkhat — the
+      answer is to refuse, not to guess.
+
+    A wrong label is worse here than no label, which is the rule
+    governing all of it: it does not merely fail to help, it teaches
+    the matcher that one item's handwriting belongs to another and
+    every later page inherits the mistake.
+
+    **The measurement that matters.** Two photographs of the SAME 12
+    December page are committed on purpose, because training on one and
+    reading the other is the only honest question to ask a shape
+    matcher: does a descriptor survive being photographed again? It
+    does — but from sixteen taught cells only FOUR of sixteen sales
+    come back identified and twelve are refused. **None is wrong**, and
+    several refusals would have been errors (Plain Maggi offered for a
+    water bottle, Sprite Can for Lays Chips). That is the property the
+    test pins, not the hit rate.
+
+    **At this pool size the binding constraint is `MIN_CONFIDENCE`, not
+    the margin.** Rows matching at a near-exact 0.037 and 0.061 are
+    refused with confidence 0.52, because a top-5 vote drawn from
+    sixteen samples must fill itself out with unrelated neighbours.
+    More confirmed pages lift that on their own; re-tuning the gate is
+    the LAST thing to reach for, since it is what keeps wrong answers
+    out. Do not raise it to make a demo look better.
+
+    Mechanically: `scripts/build-cafe-register-samples.ts` turns the
+    committed pages plus `tests/fixtures/cafe-register/transcripts.json`
+    into `prisma/seed-data/cafe-register-samples.json` using the SAME
+    reader the live screen uses, and `seed-cafe-register-samples.yml`
+    inserts them. No photograph is in the seed path, only descriptors.
+    Two traps are handled explicitly: **`CafeItem` ids are
+    per-environment cuids**, so the seed carries each item's name AND
+    price and the seeder resolves it against the database it writes to
+    (gotcha 38's rule again); and **the transcript is index-aligned
+    with `readRegisterPage`, which drops the heading row while
+    `findGrid` does not** — the generator refuses when the counts
+    disagree rather than attaching every label to the row below, which
+    is how that was caught.
+
 44. **One page is not a corpus: what 42 real register photographs
     found that one did not — and why a guard aimed at the wrong
     failure mode throws away data.** Gotcha 43's fixes were verified

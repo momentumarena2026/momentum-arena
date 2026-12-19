@@ -1,0 +1,247 @@
+{
+  "_README": [
+    "Ground truth for the committed register pages: what a human reads off",
+    "each line, in the order readRegisterPage returns the rows.",
+    "",
+    "NOTE the heading row is NOT listed. findGrid segments it, but",
+    "readRegisterPage recognises and drops it before returning, so including",
+    "it here shifts every label down by one. The generator refuses when the",
+    "counts disagree rather than teaching the matcher one row's handwriting",
+    "under the next row's name - which is how this was caught.",
+    "",
+    "`written` is the handwriting as written, tag and all - the tag is",
+    "stripped by lib/cafe-register/shorthand.ts, not here, so the raw form",
+    "stays auditable. `total` is the PRICE COLUMN as written, which is the",
+    "LINE TOTAL and not the unit price.",
+    "",
+    "`skip` marks a row deliberately not taught from, with the reason:",
+    "honest ambiguity. 'Chips' against 60 is both Curls and Natkhat, and a",
+    "guess there would teach the matcher that one item's handwriting",
+    "belongs to another."
+  ],
+  "pages": {
+    "2026-12-12-busy.jpg": {
+      "date": "2026-12-12",
+      "note": "Dense page, 17 sales. Photo A of two.",
+      "rows": [
+        {
+          "written": "Sprite Can",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "Thums UP Can",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "Lays Chips",
+          "qty": 1,
+          "total": 48
+        },
+        {
+          "written": "Natkhat Chip",
+          "qty": 1,
+          "total": 60
+        },
+        {
+          "written": "Curls Chip",
+          "qty": 1,
+          "total": 60
+        },
+        {
+          "written": "Thums 1L",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B (CC)",
+          "qty": 2,
+          "total": 40
+        },
+        {
+          "written": "W.B (CP)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (F)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (CF)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (F)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (CP)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "Chips (CP)",
+          "qty": 1,
+          "total": 48
+        },
+        {
+          "skip": "'Chips' at 60 is both Curls and Natkhat"
+        },
+        {
+          "written": "Plain Maggie (CP)",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B (P)",
+          "qty": 2,
+          "total": 40
+        }
+      ]
+    },
+    "2026-12-12-busy-b.jpg": {
+      "date": "2026-12-12",
+      "note": "The SAME page as photo A, shot again in different light. Kept deliberately: two views of one hand is what teaches the matcher that a letter survives the lighting.",
+      "rows": [
+        {
+          "written": "Sprite Can",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "Thums UP Can",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "Lays Chips",
+          "qty": 1,
+          "total": 48
+        },
+        {
+          "written": "Natkhat Chip",
+          "qty": 1,
+          "total": 60
+        },
+        {
+          "written": "Curls Chip",
+          "qty": 1,
+          "total": 60
+        },
+        {
+          "written": "Thums 1L",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B (CC)",
+          "qty": 2,
+          "total": 40
+        },
+        {
+          "written": "W.B (CP)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (F)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (CF)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (F)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "W.B (CP)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "Chips (CP)",
+          "qty": 1,
+          "total": 48
+        },
+        {
+          "skip": "'Chips' at 60 is both Curls and Natkhat"
+        },
+        {
+          "written": "Plain Maggie (CP)",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B (P)",
+          "qty": 2,
+          "total": 40
+        }
+      ]
+    },
+    "2026-12-09-quiet.jpg": {
+      "date": "2026-12-09",
+      "note": "Three sales. The heading row is not segmented on this page, so row 0 is already a sale.",
+      "rows": [
+        {
+          "written": "Thums UP (P)",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "Thums UP (P)",
+          "qty": 1,
+          "total": 50
+        },
+        {
+          "written": "W.B (P)",
+          "qty": 1,
+          "total": 20
+        }
+      ]
+    },
+    "2026-11-25-quiet.jpg": {
+      "date": "2026-11-25",
+      "note": "Four sales under a heading row.",
+      "rows": [
+        {
+          "skip": "'Chips' at 60 is both Curls and Natkhat"
+        },
+        {
+          "written": "ThumsUP (P)",
+          "qty": 1,
+          "total": 20
+        },
+        {
+          "written": "B. Maggi (P)",
+          "qty": 1,
+          "total": 70
+        },
+        {
+          "written": "W.B (P)",
+          "qty": 1,
+          "total": 20
+        }
+      ]
+    }
+  }
+}
