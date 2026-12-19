@@ -58,7 +58,7 @@ export type ReadRow = {
   writtenPrice: number | null;
   priceConfident: boolean;
   priceReading: PriceReading;
-  payment: "CASH" | "UPI_QR" | null;
+  payment: "CASH" | "UPI_QR" | "UNPAID" | null;
   /** Items the price allows. Empty when the price could not be read. */
   candidates: MenuItem[];
   /** The matcher's pick from those candidates, or null to ask. */
@@ -81,6 +81,18 @@ export type ReadRow = {
   qtySignature: Signature | null;
   /** PNG data URL of the item cell, shown beside the dropdown. */
   itemCrop: string | null;
+  /**
+   * The Time cell, as a picture, and whether anything is written in
+   * it. The reader does not attempt to READ a time: there is no
+   * training data for that column and guessing a booking slot wrong
+   * is worse than leaving it blank. The crop lets the admin read
+   * their own handwriting at the point they need it, which is only
+   * ever on an unpaid row — the slot is how the register identifies
+   * WHO owes, since it records a customer by when they were playing
+   * rather than by name.
+   */
+  timeCrop: string | null;
+  timeHasInk: boolean;
 };
 
 export type ReadResult = {
@@ -269,6 +281,10 @@ export async function readRegisterPage(
     const effectiveQty = qtyOk && Number.isFinite(qty) && qty > 0 ? Math.round(qty) : 1;
     const priced = candidatesForLine(opts.menu, writtenPrice, effectiveQty);
 
+    // The booking slot. Located, never read — see timeCrop.
+    const timeRect = find("time");
+    const timeInk = timeRect ? markStrength(bin, timeRect) : 0;
+
     // Payment, from ink alone. No learning needed and none wanted: a
     // tick is a tick.
     const onlineRect = find("online");
@@ -287,7 +303,25 @@ export async function readRegisterPage(
     // genuinely ambiguous and still refuses, so the admin reads their
     // own handwriting rather than the till charging the wrong method.
     const DECISIVE = 2;
-    const payment: "CASH" | "UPI_QR" | null =
+
+    // NO TICK IN EITHER COLUMN IS A READING, NOT A FAILURE.
+    //
+    // These three outcomes used to collapse into one `null`, and the
+    // difference between them is money:
+    //
+    //   CASH / UPI_QR   one column plainly won
+    //   "UNPAID"        both columns are there and both are empty —
+    //                   the sale happened and nobody has paid for it
+    //   null            both are ticked comparably, or the columns
+    //                   were never found, so the page does not say
+    //
+    // Treating the second as the third meant an unpaid sale arrived at
+    // review looking exactly like an unreadable one, and the admin's
+    // only way out was to pick a payment method — recording money that
+    // was never taken. An empty pair of boxes is the page stating
+    // plainly that this one is still owed.
+    const haveTickColumns = onlineRect != null && cashRect != null;
+    const payment: "CASH" | "UPI_QR" | "UNPAID" | null =
       onlineInk && cashInk
         ? onlineInk >= cashInk * DECISIVE
           ? "UPI_QR"
@@ -298,7 +332,9 @@ export async function readRegisterPage(
           ? "UPI_QR"
           : cashInk
             ? "CASH"
-            : null;
+            : haveTickColumns
+              ? "UNPAID"
+              : null;
 
     // The item, chosen from what the price allows.
     const itemRect = find("item");
@@ -348,6 +384,8 @@ export async function readRegisterPage(
       priceSignature: priceSig,
       qtySignature: qtySig,
       itemCrop: itemRect ? await toPng(sharpFn, cropGray(straight, padded(itemRect, straight))) : null,
+      timeCrop: timeRect ? await toPng(sharpFn, cropGray(straight, padded(timeRect, straight))) : null,
+      timeHasInk: timeInk > 0,
     });
   }
 

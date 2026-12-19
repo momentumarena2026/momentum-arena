@@ -142,6 +142,12 @@ export function CafeRegisterClient({
 
   const ready = rows.filter((r) => r.cafeItemId && r.payment);
   const blocked = rows.length - ready.length;
+  // Unpaid rows are created like any other — the sale happened and the
+  // stock moved. What is different is that the whole total becomes a
+  // balance to chase, so the count is called out before anything is
+  // created rather than discovered in the orders list afterwards.
+  const unpaid = ready.filter((r) => r.payment === "UNPAID");
+  const unpaidNoSlot = unpaid.filter((r) => !r.writtenTime).length;
 
   function create() {
     setError(null);
@@ -156,7 +162,8 @@ export function CafeRegisterClient({
             index: r.index,
             cafeItemId: r.cafeItemId as string,
             qty: r.qty,
-            payment: r.payment as "CASH" | "UPI_QR",
+            payment: r.payment as "CASH" | "UPI_QR" | "UNPAID",
+            writtenTime: r.writtenTime ?? null,
             writtenPrice: r.writtenPrice,
             corrected: corrected.has(i),
           })),
@@ -187,7 +194,7 @@ export function CafeRegisterClient({
       index: r.index,
       cafeItemId: r.cafeItemId as string,
       qty: r.qty,
-      payment: r.payment as "CASH" | "UPI_QR",
+      payment: r.payment as "CASH" | "UPI_QR" | "UNPAID",
     })),
     grouping,
   );
@@ -418,7 +425,7 @@ export function CafeRegisterClient({
                         ) : null}
                       </td>
 
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 align-top">
                         <select
                           value={r.payment ?? ""}
                           onChange={(e) =>
@@ -426,14 +433,58 @@ export function CafeRegisterClient({
                               payment: (e.target.value || null) as ReviewRow["payment"],
                             })
                           }
-                          className={`rounded border bg-zinc-950 px-2 py-1.5 text-sm text-white ${
-                            r.payment ? "border-zinc-700" : "border-amber-500/60"
+                          className={`rounded border bg-zinc-950 px-2 py-1.5 text-sm ${
+                            r.payment === "UNPAID"
+                              ? "border-amber-500/60 text-amber-200"
+                              : r.payment
+                                ? "border-zinc-700 text-white"
+                                : "border-amber-500/60 text-white"
                           }`}
                         >
                           <option value="">— pick —</option>
                           <option value="CASH">Cash</option>
                           <option value="UPI_QR">Online</option>
+                          {/* Read straight off the page: both boxes
+                              empty means nobody has paid. Not a
+                              fallback for an unreadable tick — that
+                              stays "— pick —". */}
+                          <option value="UNPAID">Not paid</option>
                         </select>
+
+                        {/* The slot is asked for ONLY where money is
+                            owed. The register names a customer by when
+                            they were playing rather than by name, so on
+                            an unpaid row it is the only handle on who
+                            owes; on a paid row nobody needs it, and
+                            asking would be noise on every line. */}
+                        {r.payment === "UNPAID" ? (
+                          <div className="mt-1.5 space-y-1">
+                            {r.timeCrop ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={r.timeCrop}
+                                alt="the time written on this row"
+                                className="h-7 rounded border border-zinc-700 bg-white object-contain"
+                              />
+                            ) : null}
+                            <input
+                              value={r.writtenTime ?? ""}
+                              onChange={(e) => setRow(i, { writtenTime: e.target.value })}
+                              placeholder="slot, e.g. 7–8 pm"
+                              className={`w-28 rounded border bg-zinc-950 px-2 py-1 text-xs text-white ${
+                                r.writtenTime ? "border-zinc-700" : "border-amber-500/60"
+                              }`}
+                            />
+                            {!r.writtenTime ? (
+                              <span className="flex items-center gap-1 text-[10px] leading-tight text-amber-300">
+                                <AlertTriangle size={10} className="shrink-0" />
+                                {r.timeHasInk
+                                  ? "Couldn't read the slot — type it so the due can be chased."
+                                  : "No slot written on this row."}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </td>
 
                       <td className="px-3 py-2 text-right">
@@ -558,6 +609,15 @@ export function CafeRegisterClient({
               <span className="text-xs text-amber-300">
                 {blocked} row{blocked === 1 ? "" : "s"} still need an item or a payment
                 method — they won&apos;t be created.
+              </span>
+            ) : null}
+            {unpaid.length > 0 ? (
+              <span className="text-xs text-amber-300">
+                {unpaid.length} row{unpaid.length === 1 ? "" : "s"} had neither box
+                ticked — filed as money owed, not as a sale that was paid for.
+                {unpaidNoSlot > 0
+                  ? ` ${unpaidNoSlot} of them ${unpaidNoSlot === 1 ? "has" : "have"} no slot, so there is nothing to say whose due it is.`
+                  : ""}
               </span>
             ) : null}
           </div>

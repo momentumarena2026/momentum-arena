@@ -45,11 +45,19 @@ export interface ReviewRow {
   writtenPrice: number | null;
   /** Whether the written figure was read as a line total or a unit price. */
   priceReading: "line-total" | "unit" | "unknown";
-  payment: "CASH" | "UPI_QR" | null;
+  payment: "CASH" | "UPI_QR" | "UNPAID" | null;
   priceWarning: { expected: number; written: number } | null;
   /** PNG of the handwritten item cell, shown beside the dropdown so the
    *  admin checks the writing rather than trusting a transcription. */
   itemCrop: string | null;
+  /** The Time cell as a picture, and whether anything is in it. The
+   *  reader locates this column but never reads it; the admin does,
+   *  and only on an unpaid row. */
+  timeCrop: string | null;
+  timeHasInk: boolean;
+  /** The slot, as the admin reads it off timeCrop. Never filled by
+   *  the reader — see timeCrop for why it does not guess. */
+  writtenTime: string | null;
 }
 
 export interface ExtractResult {
@@ -295,6 +303,9 @@ export async function extractRegisterPage(
       payment: r.payment,
       priceWarning: priceMismatch(r.writtenPrice, r.qty, item),
       itemCrop: r.itemCrop,
+      timeCrop: r.timeCrop,
+      timeHasInk: r.timeHasInk,
+      writtenTime: null,
     };
   });
 
