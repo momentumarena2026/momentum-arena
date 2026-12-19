@@ -9,6 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  describeSports,
+  readRowTag,
   normaliseWritten,
   resolveShorthand,
   stripRowTags,
@@ -131,4 +133,62 @@ test("a price the menu cannot produce is refused", () => {
   // no water bottle at all.
   const got = resolve("W.B", 60);
   assert.equal(got.ok, false);
+});
+
+// ---------------------------------------------------------------------------
+// The sport tags.
+// ---------------------------------------------------------------------------
+
+test("the bracket tag names a sport, and never a giveaway", () => {
+  // Confirmed with the venue, and worth stating because the other
+  // reading was plausible and would have been costly: (F) looks like
+  // "free" and (C) like "complimentary". They are not. Had the reader
+  // been taught that, it would have stopped billing real sales.
+  for (const [written, sports] of [
+    ["W.B (P)", ["PICKLEBALL"]],
+    ["W.B (C)", ["CRICKET"]],
+    ["W.B (F)", ["FOOTBALL"]],
+    ["Plain Maggie (CP)", ["CRICKET", "PICKLEBALL"]],
+    ["Chips (CF)", ["CRICKET", "FOOTBALL"]],
+  ] as const) {
+    const got = readRowTag(written);
+    assert.deepEqual(got.sports, sports, written);
+    assert.equal(got.unknown, false);
+  }
+});
+
+test("the tag survives being written in a hurry", () => {
+  // Unclosed brackets are routine on these pages.
+  assert.deepEqual(readRowTag("W.B (CP").sports, ["CRICKET", "PICKLEBALL"]);
+  assert.equal(readRowTag("w.b (p)").tag, "P", "case is not meaningful");
+});
+
+test("a tag nobody recognises is surfaced, not dropped", () => {
+  // (CC) appears on a real page and does not fit the pattern. An
+  // unknown tag on an unpaid row is a due nobody can place, so it is
+  // reported rather than quietly discarded — discarding is exactly how
+  // that goes unnoticed.
+  const got = readRowTag("W.B (CC)");
+  assert.equal(got.tag, "CC");
+  assert.equal(got.unknown, true);
+  assert.deepEqual(got.sports, []);
+});
+
+test("a row with no tag is not an unknown tag", () => {
+  const got = readRowTag("Water Bottle");
+  assert.equal(got.tag, null);
+  assert.equal(got.unknown, false, "absent is not the same as unrecognised");
+});
+
+test("reading the tag does not change how the item is matched", () => {
+  // The two run on the same cell and must not interfere: the item is
+  // a Water Bottle whichever court bought it.
+  assert.equal(stripRowTags("W.B (CP)"), "W.B");
+  assert.equal(readRowTag("W.B (CP)").tag, "CP");
+});
+
+test("sports read back the way the page says them", () => {
+  assert.equal(describeSports(["CRICKET", "PICKLEBALL"]), "Cricket + Pickleball");
+  assert.equal(describeSports(["FOOTBALL"]), "Football");
+  assert.equal(describeSports([]), "");
 });

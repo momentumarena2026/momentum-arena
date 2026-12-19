@@ -85,6 +85,69 @@ export type ShorthandRule = {
  * bracket in the middle of a name, or a long parenthetical, is far
  * more likely to be part of what was ordered than a court marker.
  */
+/**
+ * The sport tag at the end of an item cell, and what it means.
+ *
+ * `W.B (P)`, `Plain Maggie (CP)`, `Chips (CF)`. These are NOT free or
+ * complimentary markers — that reading was checked and it is wrong,
+ * which matters, because treating them that way would have stopped the
+ * till billing real sales.
+ *
+ * They identify WHICH booking bought the item. Several courts run the
+ * same hour — the cricket ground, the football turf and the pickleball
+ * court can all be booked 7-8pm — so a time alone does not say whose
+ * order it was. The sport is the other half of that address, and the
+ * two together are how the register names a customer: by what they
+ * were playing and when, never by name.
+ *
+ * That makes the tag worth far more than its two letters on an UNPAID
+ * row, where "who owes this?" is the entire question.
+ *
+ * A two-letter tag is two sports, for a group that booked both.
+ * Anything not listed here is surfaced to the admin rather than
+ * guessed at or dropped: an unknown tag on an unpaid row is a due
+ * nobody can place, and silently discarding it is how that goes
+ * unnoticed.
+ */
+export type RowSport = "CRICKET" | "FOOTBALL" | "PICKLEBALL";
+
+const SPORT_TAGS: Record<string, RowSport[]> = {
+  P: ["PICKLEBALL"],
+  C: ["CRICKET"],
+  F: ["FOOTBALL"],
+  CP: ["CRICKET", "PICKLEBALL"],
+  CF: ["CRICKET", "FOOTBALL"],
+  PF: ["PICKLEBALL", "FOOTBALL"],
+};
+
+export type RowTag = {
+  /** The letters as written, uppercased. Null when there was no tag. */
+  tag: string | null;
+  /** The sports it names. Empty when the tag is not one we know. */
+  sports: RowSport[];
+  /** A tag was written and it is not one we recognise. */
+  unknown: boolean;
+};
+
+/** Read the sport tag without removing it. */
+export function readRowTag(raw: string): RowTag {
+  const m = raw.match(/[([{]\s*([A-Za-z]{1,3})\s*[)\]}]?\s*$/u);
+  if (!m) return { tag: null, sports: [], unknown: false };
+  const tag = m[1].toUpperCase();
+  const sports = SPORT_TAGS[tag];
+  return { tag, sports: sports ?? [], unknown: !sports };
+}
+
+/** How a sport tag reads to a human, for a note or a chip. */
+export function describeSports(sports: RowSport[]): string {
+  const pretty: Record<RowSport, string> = {
+    CRICKET: "Cricket",
+    FOOTBALL: "Football",
+    PICKLEBALL: "Pickleball",
+  };
+  return sports.map((s) => pretty[s]).join(" + ");
+}
+
 export function stripRowTags(raw: string): string {
   let out = raw;
   // Bracketed codes, possibly several, possibly unclosed — the staff
