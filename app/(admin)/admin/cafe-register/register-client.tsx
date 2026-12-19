@@ -13,6 +13,7 @@ import {
 // module cannot re-export a type (gotcha 37).
 import type { ExtractResult, ReviewRow } from "@/lib/cafe-register/pipeline";
 import { candidatesForLine } from "@/lib/cafe-register/candidates";
+import { describePlan, planRegisterOrders } from "@/lib/cafe-register/order-plan";
 import { getTodayIST } from "@/lib/ist-date";
 
 type MenuOption = { id: string; name: string; price: number; popularity?: number };
@@ -70,6 +71,7 @@ export function CafeRegisterClient({
   // One date for the whole page. A page of the paper register IS a day,
   // and that is almost never the day someone photographs it.
   const todayKey = getTodayIST();
+  const [grouping, setGrouping] = useState<"per-row" | "combined">("per-row");
   const [pageDate, setPageDate] = useState(todayKey);
   const [done, setDone] = useState<string | null>(null);
 
@@ -158,6 +160,7 @@ export function CafeRegisterClient({
             writtenPrice: r.writtenPrice,
             corrected: corrected.has(i),
           })),
+        grouping,
       });
       if (!res.success) {
         setError(res.error ?? "Couldn't create the orders.");
@@ -174,6 +177,20 @@ export function CafeRegisterClient({
       router.refresh();
     });
   }
+
+  // How the page gets filed. Per-row is the default because it is what
+  // the book literally records and what this screen did before the
+  // choice existed; combined matches how this venue's cafe orders have
+  // actually been kept, one consolidated entry per day.
+  const planned = planRegisterOrders(
+    ready.map((r) => ({
+      index: r.index,
+      cafeItemId: r.cafeItemId as string,
+      qty: r.qty,
+      payment: r.payment as "CASH" | "UPI_QR",
+    })),
+    grouping,
+  );
 
   const taught = result?.taught;
   const coldStart = taught != null && taught.prices === 0;
@@ -472,6 +489,62 @@ export function CafeRegisterClient({
             </p>
           </div>
 
+          {/* ── How to file the page ───────────────────────────── */}
+          <div className="space-y-2">
+            <span className="block text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+              File this page as
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {([
+                {
+                  key: "per-row" as const,
+                  title: "Separate orders",
+                  blurb: `One per line — ${ready.length} order${ready.length === 1 ? "" : "s"}`,
+                },
+                {
+                  key: "combined" as const,
+                  title: "One order",
+                  blurb:
+                    planned.length > 1
+                      ? `The whole page — ${planned.length}, one per payment method`
+                      : "The whole page as a single order",
+                },
+              ]).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setGrouping(opt.key)}
+                  disabled={pending}
+                  aria-pressed={grouping === opt.key}
+                  className={`flex-1 min-w-[200px] rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                    grouping === opt.key
+                      ? "border-emerald-500/50 bg-emerald-500/10"
+                      : "border-zinc-700 bg-zinc-900/60 hover:border-zinc-600"
+                  }`}
+                >
+                  <span
+                    className={`block text-sm font-semibold ${
+                      grouping === opt.key ? "text-emerald-200" : "text-zinc-300"
+                    }`}
+                  >
+                    {opt.title}
+                  </span>
+                  <span className="block text-[11px] text-zinc-500">{opt.blurb}</span>
+                </button>
+              ))}
+            </div>
+            {grouping === "combined" ? (
+              <p className="text-[11px] leading-relaxed text-zinc-500">
+                Repeats are merged into a quantity, so eighteen water bottles
+                become one line of ×18. The money is the same either way — every
+                order is priced from the menu.
+                {planned.length > 1
+                  ? " This page mixes Cash and Online, and an order carries one payment method, so it cannot honestly be a single order."
+                  : ""}
+              </p>
+            ) : null}
+          </div>
+
           <div className="flex flex-wrap items-center gap-3">
             <button
               onClick={create}
@@ -479,7 +552,7 @@ export function CafeRegisterClient({
               className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
             >
               {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-              Create {ready.length} order{ready.length === 1 ? "" : "s"}
+              {describePlan(planned.length, grouping)}
             </button>
             {blocked > 0 ? (
               <span className="text-xs text-amber-300">
