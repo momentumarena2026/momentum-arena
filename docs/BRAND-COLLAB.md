@@ -11,6 +11,15 @@ running our software, beside their existing POS, not replacing it — lets them 
 part of the bill in those points. The brand then owes Momentum an agreed fraction
 of what was redeemed.
 
+## Decisions taken (2026-12-20)
+
+| | Decision |
+|---|---|
+| **Settlement** | Per-brand, three modes: `NONE` / `CASH` / `KIND`, with an uncapped multiplier. First agreed partner is `CASH` at 1.0, inside a 30% total concession. See L1. |
+| **Partner till** | A brand surface **inside the Momentum app**, behind a brand login — not a web page on their tablet. |
+| **Partner exit** | Points live as long as the partnership. It ends, they expire. Stated in the customer T&C. See L10. |
+| **Desk-created earn** | **Still open.** See F2. |
+
 ---
 
 ## Part 0 — the three findings that change the design
@@ -89,22 +98,51 @@ amount of code fixes them.
 
 ### Commercial
 
-**L1 — At 1:1 settlement, no brand signs.** Your example: ₹1000 order, 15% cap,
-customer pays ₹850 + 150 points, Blackberry pays Momentum ₹150.
+**L1 — The lever is the concession split, not a settlement ratio.** An earlier
+draft of this document costed the coin discount as *incremental* — a brand at
+full price giving 15% off and then also paying us 15% — and concluded that 1:1
+was unsignable. That was the wrong frame, and the agreed deal shows why.
 
-| | Normal sale | Under this deal |
+Work the numbers in the actual deal: order ₹1,000, customer pays ₹850 cash plus
+₹150 in coins, brand pays Momentum ₹150. The brand nets **₹700 — a single 30%
+concession, split two ways.** A brand that has already budgeted 30% off is close
+to indifferent about which half reaches the customer directly; we capture the
+other half as revenue. That is a deal that gets to paper.
+
+So the model is **not** `discount + separate ratio`. It is two inputs, with the
+concession falling out:
+
+```
+coinPct     = share of their order payable in coins          (15%)
+multiplier  = what they settle per ₹1 of coin redeemed       (1.0)
+
+brand's total concession = coinPct × (1 + multiplier)        (30%)
+Momentum revenue         = order × coinPct × multiplier      (₹150)
+```
+
+The number to negotiate is the **total concession** — what the brand is willing
+to give up in all. The split is the second conversation, and it is the one we
+care about, because our revenue is entirely in the multiplier.
+
+Three settlement modes, all per-brand, all real cases from the first round of
+conversations:
+
+| Mode | What they owe | Notes |
 |---|---|---|
-| Cash in | ₹1,000 | ₹850 |
-| Owed to Momentum | — | ₹150 |
-| COGS (apparel, ~45%) | ₹450 | ₹450 |
-| **Profit** | **₹550** | **₹250** |
+| `NONE` | nothing | Pure cross-promotion. We get footfall and data. |
+| `CASH` | `coins × multiplier` in rupees | The agreed deal is `CASH` at 1.0. |
+| `KIND` | `coins × multiplier` in goods | We hold a store-credit balance with them and draw it down. Not a receivable in money — it needs its own ledger, because it is spent, not banked. |
 
-The brand gives up **55% of their margin** on that sale, and the customer may well
-have been theirs anyway. The discount alone (ratio 0) costs them ₹150 and reads as
-an ordinary acquisition cost — that is a deal people sign. 1:1 is not.
+`multiplier` is **not capped at 1.0.** A brand can offer 2× to buy harder into
+the programme, which makes their total concession 45% of order value. Store it
+as basis points with no upper bound rather than as a percentage of the coin
+value, or the first 2× deal needs a migration.
 
-Make `settlementRatioBps` per-brand and expect to land between 0 and 50%. Build it
-configurable; do not build 1:1 as an assumption.
+The thing still worth watching, which is a programme-health question rather than
+a blocker: the customer pays ₹850 where a walk-in during a 30%-off sale pays
+₹700. If the brand discounts broadly anyway, the coins buy the customer nothing
+and the programme quietly stops being a reason to play at Momentum. Worth
+checking what their shelf price actually does before launch.
 
 **L2 — Momentum controls issuance; the brand pays the bill.** Nothing in the brief
 caps how many points you can mint against a partner. From the brand's side that is
@@ -163,10 +201,20 @@ row. Points need an owner. Accrue against the normalised phone and release on
 signup — this turns the whole module into an app-install hook, and pairs with the
 existing `FIRST_APP_BOOKING` coupon condition.
 
-**L10 — A brand exits holding customer balances.** Decide before launch, not after:
-convert to house points at a ratio, honour until expiry with the brand still
-contractually liable, or write off with notice. Needs `PAUSED` (no new earn, redeem
-still works) distinct from `ENDED`.
+**L10 — A brand exits holding customer balances. DECIDED: the points die with the
+partnership.** Points live exactly as long as the partnership does; when it ends
+they expire. This must be in the customer-facing T&C from day one, stated plainly
+and not buried, and the wallet should show it — a partner balance is a
+use-it-soon balance, not a savings account.
+
+Two things this obliges us to build rather than leaving to goodwill:
+
+- `PAUSED` (no new earn, redemption still works) must be distinct from `ENDED`
+  (everything stops), so winding a partner down is a two-step with a window
+  rather than a switch that strands balances overnight.
+- A notice period on `ENDED`, and a push to every holder of a non-zero balance
+  the moment the wind-down starts. The policy is defensible; silently zeroing a
+  balance someone earned is not, and it is the version that gets screenshotted.
 
 **L11 — Reversals can push a wallet negative.** A disputed redemption that gets
 reversed re-credits points the customer may already have spent. Allow the negative,
@@ -206,6 +254,10 @@ enum BrandPointTxnType {
 }
 enum BrandRedemptionStatus { PENDING CONFIRMED REVERSED EXPIRED }
 enum BrandStatementStatus  { DRAFT ISSUED PAID DISPUTED }
+/// NONE = pure cross-promotion. CASH = rupees. KIND = store credit we
+/// draw down at their outlets, which is spent rather than banked and so
+/// needs its own ledger, not an invoice.
+enum BrandSettlementMode   { NONE CASH KIND }
 
 model Brand {
   id       String      @id @default(cuid())
@@ -238,9 +290,12 @@ model Brand {
   maxRedemptionsPerUserPerDay Int   @default(1)
   minPointsToRedeem           Int   @default(50)
 
-  // MONEY
-  pointValuePaise    Int @default(100)    // 1 point = Rs.1
-  settlementRatioBps Int @default(0)      // see L1 — default to zero
+  // MONEY — see L1. The multiplier is what they settle per Rs.1 of coin
+  // redeemed; it is NOT capped at 1.0 (a brand may offer 2x), so it is
+  // basis points with no upper bound.
+  pointValuePaise         Int                @default(100) // 1 point = Rs.1
+  settlementMode          BrandSettlementMode @default(NONE)
+  settlementMultiplierBps Int                @default(0)   // 10000 = 1:1
 
   // LIFECYCLE
   pointExpiryMonths    Int     @default(6)
@@ -379,12 +434,27 @@ model BrandSettlementStatement {
   periodEnd       DateTime
   pointsRedeemed  Int
   grossPaise      Int
-  ratioBps        Int
-  amountOwedPaise Int
+  multiplierBps   Int
+  mode            BrandSettlementMode
+  amountOwedPaise Int   // CASH: rupees owed. KIND: value of goods owed.
   status          BrandStatementStatus @default(DRAFT)
   issuedAt        DateTime?
   paidAt          DateTime?
   @@unique([brandId, periodStart])
+}
+
+/// KIND settlement only: the store credit a partner owes us, and our
+/// draw-downs against it. A receivable in goods is spent, not banked, so
+/// it cannot live as an invoice amount on the statement.
+model BrandKindCredit {
+  id        String   @id @default(cuid())
+  brandId   String
+  paise     Int      // positive = they owe us goods, negative = we drew down
+  reason    String
+  statementId String?
+  actorAdminId String?
+  createdAt DateTime @default(now())
+  @@index([brandId, createdAt])
 }
 
 /// Points earned by a phone number with no User row yet (L9).
@@ -453,7 +523,7 @@ out as their own line (F2.3). Brand sees the same numbers on their dashboard.
 | 1 | Admin: brand CRUD, caps, outlets, staff | Needed to configure anything |
 | 2 | Earn hooks into booking/cafe/tournament + maturity in the existing cron | Points start accruing |
 | 3 | Customer wallet: per-brand breakdown, code display | Customer can see value |
-| 4 | Brand till: login, redeem, today's list | The money moves |
+| 4 | Brand surface **in the Momentum app**: brand login, redeem, today's list | The money moves |
 | 5 | Settlement statements + liability dashboard | You get paid |
 | 6 | Alerts, disputes, reversals | Hardening |
 
@@ -472,10 +542,6 @@ Each phase ships to `development` and is promoted only on request.
 
 ## Open questions for the user
 
-1. **Settlement ratio** — is 1:1 actually agreed with anyone, or is it the opening
-   ask? The build is the same either way, but the pitch deck is not.
-2. **Admin-created bookings** — confirm you want these earning, having read F2.
-3. **Brand till surface** — a screen inside the existing mobile app behind a brand
-   login, or a web page they open on the counter tablet? Web is faster to ship and
-   needs no install; the app is harder to phish.
-4. **Brand exit policy** (L10) — convert, honour, or write off?
+1. **Admin-created bookings** — the only one still open. See F2 and the
+   reconciliation note there.
+3. **Desk-created bookings** — see the note below; your call.
