@@ -1,0 +1,481 @@
+# Brand Collaboration — points earned at Momentum, spent at a partner
+
+Status: **design, not built.** Nothing in this document is shipped.
+
+## The idea in one paragraph
+
+Momentum partners with N brands. A booking at Momentum credits the customer a
+per-brand points balance (5% with Blackberry, 200 flat with a cafe, whatever is
+configured). The customer walks into that brand's outlet, and the brand's till —
+running our software, beside their existing POS, not replacing it — lets them pay
+part of the bill in those points. The brand then owes Momentum an agreed fraction
+of what was redeemed.
+
+---
+
+## Part 0 — the three findings that change the design
+
+### F1. One booking must mint points for N brands. The existing ledger forbids that.
+
+`RewardTransaction` carries `@@unique([type, bookingId])`. That constraint is the
+idempotency key that makes `awardBookingPoints(bookingId)` safe to retry, and it
+permits exactly ONE `EARNED_BOOKING` row per booking. Brand points need one row
+per (booking, brand).
+
+So the choice is: alter that unique constraint on the live money ledger, or build
+a parallel set of tables. **Build parallel tables.** The house ledger handles real
+money today and has an invariant (`balance == SUM(ledger)`) that the engine
+maintains inside transactions. Changing its primary key and its idempotency keys
+to add a dimension it does not need is the kind of migration that breaks
+production quietly. The brand tables mirror its *architecture* — immutable ledger,
+materialised balance written in the same transaction, FIFO lots, guarded debit —
+by reusing its patterns, not its rows.
+
+What gets reused directly, with no new infrastructure:
+
+- `applyGuardedDebit`'s conditional-update pattern (`lib/rewards/balance.ts`) —
+  a single `updateMany` with `pointsAvailable >= points` in the WHERE, evaluated
+  under a row lock. This is already the answer to the double-spend race.
+- The existing `rewards-expire` and `rewards-alerts` crons, extended to sweep the
+  brand tables too. **No new cron.** A new schedule would hit the Neon compute
+  gate (`docs/NEON-COMPUTE-COST.md`); riding the existing 05:30 sweep is a zero
+  delta on `awakeMinutesPerDay`.
+
+### F2. You asked for admin-created bookings to earn. The engine deliberately blocks them.
+
+`lib/rewards/earn.ts:82` and `:164`:
+
+```
+if (booking.createdByAdminId) {
+  return { awarded: false, reason: "admin-created booking" };
+}
+```
+
+Your brief says points should accrue for "anything that is booked for a concerned
+person from the admin." That is a reasonable product ask — most of your bookings
+are made at the desk — but understand what it switches on. With brand points, a
+booking created by an admin mints a liability **that a third party pays in cash.**
+One staff member plus one friend's account is a money printer pointed at your
+partner, and the partner's only remedy is to end the deal and tell people why.
+
+This is survivable, but only with all four of:
+
+1. Earn on **realised payment only** — `payment.amount`, which is what the engine
+   already does. A comp booking at ₹0 earns ₹0. A pass-covered slot earns nothing,
+   because no cash arrived.
+2. A per-user monthly earn cap per brand.
+3. Admin-created earns **flagged as such on the brand's own statement**, so the
+   partner can see the mix and audit it. Hiding this is how you lose the account.
+4. The maturity rule in F3.
+
+### F3. Points must not be spendable before the slot is played.
+
+Book ₹2000 → earn 100 Blackberry points → redeem them at Blackberry that evening →
+cancel the booking → take the refund. The brand has handed over goods; you still
+have to bill them; the customer paid nothing. The house engine's
+`earnToRedeemMinHours` (24h) is a *clock* guard, not a *delivery* guard — it does
+not know whether the slot happened.
+
+Brand points mature when the **slot has been played and the cancellation window
+has closed**, not N hours after booking. Until then they sit as `pointsPending`
+and are visible to the customer as "unlocks after you play".
+
+---
+
+## Part 1 — the loopholes
+
+Ordered by what they cost you. The first two are commercial, not technical, and no
+amount of code fixes them.
+
+### Commercial
+
+**L1 — At 1:1 settlement, no brand signs.** Your example: ₹1000 order, 15% cap,
+customer pays ₹850 + 150 points, Blackberry pays Momentum ₹150.
+
+| | Normal sale | Under this deal |
+|---|---|---|
+| Cash in | ₹1,000 | ₹850 |
+| Owed to Momentum | — | ₹150 |
+| COGS (apparel, ~45%) | ₹450 | ₹450 |
+| **Profit** | **₹550** | **₹250** |
+
+The brand gives up **55% of their margin** on that sale, and the customer may well
+have been theirs anyway. The discount alone (ratio 0) costs them ₹150 and reads as
+an ordinary acquisition cost — that is a deal people sign. 1:1 is not.
+
+Make `settlementRatioBps` per-brand and expect to land between 0 and 50%. Build it
+configurable; do not build 1:1 as an assumption.
+
+**L2 — Momentum controls issuance; the brand pays the bill.** Nothing in the brief
+caps how many points you can mint against a partner. From the brand's side that is
+an unbounded liability signed over to a counterparty who benefits from growing it.
+Their lawyer will find this in a minute.
+
+Fix, and it must exist before the first pitch: a per-brand **monthly issuance cap**
+and **monthly redemption cap**, enforced in software, visible on both dashboards,
+with issuance stopping at the cap rather than going negative. Optionally a
+pre-funded pool the brand tops up.
+
+### Fraud and abuse
+
+**L3 — Whoever can initiate a debit can drain a wallet.** "He has to simply type in,
+choose the brand and press pay" leaves open whose device that is. If the till can
+debit by phone number, any outlet employee can empty any customer's balance, and
+the first time it happens it is your reputation.
+
+Redemption must be **customer-authorised**. The workable flow on a retail counter:
+the till enters the bill, the customer's app shows a rotating 6-digit code (60-90s
+TTL, single use, bound to that user+brand), the staff types it, the debit happens.
+The customer sees the amount before the code is shown. No bare phone-number debit,
+ever.
+
+**L4 — The bill amount is self-reported by the brand.** The 15% cap is computed on
+a number only their till knows. A colluding employee can declare a ₹10,000 order
+to release 1500 points. Note the incentive runs *their* way — that fraud costs the
+brand, since they owe you — so they will police it; but they will blame you and
+leave. Capture bill number, outlet, and staff identity on every redemption, cap
+per transaction and per customer per day, and reuse the `RewardAlert` pattern for
+anomalies.
+
+**L5 — Double-spend across two tills.** Two outlets, same code, same second. This
+repo has already shipped four production double-sells in the challenges module.
+The answer is the existing one: conditional `updateMany` guarded debit, plus a
+unique constraint on the redemption code so a replay collides instead of
+duplicating.
+
+**L6 — Retail wifi is bad.** The till submits, the request times out, the staff
+retries. Did the first one land? Needs an idempotency key per attempt and a
+"look up this code" screen so staff can resolve it without guessing.
+
+### Correctness
+
+**L7 — Pass-covered and ₹0 bookings.** `coveredSlots` means the customer paid no
+cash. Earning on notional value mints liability from nothing. Earn on realised
+payment only — the engine's existing convention.
+
+**L8 — Multi-sport bookings.** We just shipped `CP` / `CF` tags on the cafe side
+for exactly this: one slot, two sports. If a brand is cricket-only and the booking
+is cricket+pickleball, the earn base is ambiguous. Default to **pro-rata by slot
+amount**; make it a per-brand flag.
+
+**L9 — Walk-ins with no account.** The desk books for a phone number with no User
+row. Points need an owner. Accrue against the normalised phone and release on
+signup — this turns the whole module into an app-install hook, and pairs with the
+existing `FIRST_APP_BOOKING` coupon condition.
+
+**L10 — A brand exits holding customer balances.** Decide before launch, not after:
+convert to house points at a ratio, honour until expiry with the brand still
+contractually liable, or write off with notice. Needs `PAUSED` (no new earn, redeem
+still works) distinct from `ENDED`.
+
+**L11 — Reversals can push a wallet negative.** A disputed redemption that gets
+reversed re-credits points the customer may already have spent. Allow the negative,
+flag it, block further redemption until cleared.
+
+### Other
+
+**L12 — Regulatory, for your CA, not for me to settle.** Loyalty points generally
+stay outside RBI's prepaid-instrument rules while they are *not purchasable with
+money, not transferable between users, and not redeemable for cash*. Your design
+satisfies all three — keep it that way, because "let me buy 500 points" or "send
+points to my friend" changes the regime. Separately, the brand's payment to you is
+a service fee and will attract GST; the discount's treatment on their invoice is
+their accountant's problem but it will come up in negotiation.
+
+**L13 — N brands on one booking means N push notifications.** Batch into one
+"You earned points with 3 brands" message. The redemption push needs a "this
+wasn't me" action that opens a dispute.
+
+**L14 — Brand staff is a new auth surface** on a codebase that has already had an
+admin-route authorisation class bug (see `mobile_admin_authz_audit`). Brand staff
+must be their own table with their own guard, deny-by-default, and must never be
+an `AdminUser` row. The tournament scorer-credential pattern is the precedent.
+
+---
+
+## Part 2 — schema
+
+```prisma
+enum BrandStatus      { DRAFT ACTIVE PAUSED ENDED }
+enum BrandEarnMode    { PERCENT FIXED }
+enum BrandEarnBase    { BOOKING CAFE TOURNAMENT }
+enum BrandPointTxnType {
+  EARNED_BOOKING EARNED_CAFE EARNED_TOURNAMENT EARNED_ADJUSTMENT
+  MATURED                    // pending -> available, after play
+  REDEEMED REVOKED EXPIRED ADJUSTMENT_DEBIT ADJUSTMENT_REFUND
+}
+enum BrandRedemptionStatus { PENDING CONFIRMED REVERSED EXPIRED }
+enum BrandStatementStatus  { DRAFT ISSUED PAID DISPUTED }
+
+model Brand {
+  id       String      @id @default(cuid())
+  name     String
+  slug     String      @unique
+  category String?
+  logoUrl  String?
+  status   BrandStatus @default(DRAFT)
+
+  // EARN — how customers accrue at Momentum
+  earnMode                 BrandEarnMode  @default(PERCENT)
+  earnRateBps              Int            @default(0)   // 500 = 5%
+  earnFixedPoints          Int            @default(0)
+  earnBases                BrandEarnBase[]
+  enabledSports            Sport[]                      // empty = all
+  proRataMultiSport        Boolean        @default(true)
+  earnOnAdminBookings      Boolean        @default(false) // see F2
+  minBillPaiseToEarn       Int            @default(0)
+  maxPointsPerTxn          Int            @default(0)
+  maxPointsPerUserPerMonth Int            @default(0)
+
+  // ISSUANCE CAP — protects the BRAND (L2)
+  monthlyIssueCapPoints  Int @default(0)
+  monthlyRedeemCapPoints Int @default(0)
+  capsUncappedAck        Boolean @default(false) // explicit opt-out
+
+  // REDEEM — how points are spent at the outlet
+  maxRedeemPctOfBill          Float @default(15)
+  maxPointsPerRedemption      Int   @default(0)
+  maxRedemptionsPerUserPerDay Int   @default(1)
+  minPointsToRedeem           Int   @default(50)
+
+  // MONEY
+  pointValuePaise    Int @default(100)    // 1 point = Rs.1
+  settlementRatioBps Int @default(0)      // see L1 — default to zero
+
+  // LIFECYCLE
+  pointExpiryMonths    Int     @default(6)
+  earnMaturesAfterPlay Boolean @default(true) // see F3
+  contractStartsOn     DateTime?
+  contractEndsOn       DateTime?
+
+  outlets      BrandOutlet[]
+  staff        BrandStaff[]
+  balances     BrandPointBalance[]
+  transactions BrandPointTransaction[]
+  redemptions  BrandRedemption[]
+  statements   BrandSettlementStatement[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model BrandOutlet {
+  id       String  @id @default(cuid())
+  brandId  String
+  brand    Brand   @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  name     String
+  address  String?
+  city     String?
+  lat      Float?
+  lng      Float?
+  isActive Boolean @default(true)
+  @@index([brandId, isActive])
+}
+
+/// Outlet-level login. NOT an AdminUser — see L14.
+model BrandStaff {
+  id           String   @id @default(cuid())
+  brandId      String
+  brand        Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  outletId     String?
+  name         String
+  username     String   @unique
+  passwordHash String
+  isActive     Boolean  @default(true)
+  lastLoginAt  DateTime?
+  @@index([brandId, isActive])
+}
+
+/// Materialised per (user, brand). Never written outside a transaction
+/// that also inserts the ledger row — same invariant as RewardBalance.
+model BrandPointBalance {
+  userId          String
+  brandId         String
+  user            User   @relation(fields: [userId],  references: [id], onDelete: Cascade)
+  brand           Brand  @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  pointsAvailable Int    @default(0)
+  pointsPending   Int    @default(0)  // earned, not yet matured (F3)
+  lifetimeEarned   Int   @default(0)
+  lifetimeRedeemed Int   @default(0)
+  lifetimeExpired  Int   @default(0)
+  lifetimeRevoked  Int   @default(0)
+  lastTransactionAt DateTime?
+  @@id([userId, brandId])
+  @@index([brandId, pointsAvailable])
+}
+
+model BrandPointTransaction {
+  id               String             @id @default(cuid())
+  brandId          String
+  userId           String
+  type             BrandPointTxnType
+  points           Int                // signed
+  pointsValuePaise Int
+
+  bookingId        String?
+  cafeOrderId      String?
+  tournamentTeamId String?
+  redemptionId     String?
+
+  sourceTxnId String?   // FIFO attribution
+  maturesAt   DateTime? // F3 — null once matured
+  expiresAt   DateTime?
+  reason       String?
+  actorAdminId String?
+  createdAt    DateTime @default(now())
+
+  // Idempotency: one earn row per (brand, type, source).
+  @@unique([brandId, type, bookingId])
+  @@unique([brandId, type, cafeOrderId])
+  @@unique([brandId, type, tournamentTeamId])
+  @@index([userId, brandId, createdAt])
+  @@index([maturesAt])
+  @@index([expiresAt])
+}
+
+/// A single spend at an outlet. Immutable once CONFIRMED; a dispute
+/// writes a REVERSED row rather than editing this one.
+model BrandRedemption {
+  id         String  @id @default(cuid())
+  brandId    String
+  outletId   String?
+  staffId    String?
+  userId     String
+
+  points      Int
+  valuePaise  Int     // points * pointValuePaise at time of redemption
+  billPaise   Int     // what the brand's till declared
+  billRef     String? // their receipt number — the audit anchor (L4)
+
+  status      BrandRedemptionStatus @default(PENDING)
+  /// Idempotency for a retrying till on bad wifi (L6).
+  idempotencyKey String  @unique
+  statementId    String?
+  createdAt      DateTime @default(now())
+  confirmedAt    DateTime?
+  reversedAt     DateTime?
+  reversalReason String?
+
+  @@index([brandId, createdAt])
+  @@index([userId, createdAt])
+  @@index([statementId])
+}
+
+/// Short-lived customer-presented code. The only thing that authorises
+/// a debit (L3).
+model BrandRedemptionCode {
+  code      String   @id          // 6 digits, unique among LIVE codes
+  userId    String
+  brandId   String
+  expiresAt DateTime
+  usedAt    DateTime?
+  usedById  String?
+  @@index([expiresAt])
+}
+
+model BrandSettlementStatement {
+  id              String   @id @default(cuid())
+  brandId         String
+  periodStart     DateTime
+  periodEnd       DateTime
+  pointsRedeemed  Int
+  grossPaise      Int
+  ratioBps        Int
+  amountOwedPaise Int
+  status          BrandStatementStatus @default(DRAFT)
+  issuedAt        DateTime?
+  paidAt          DateTime?
+  @@unique([brandId, periodStart])
+}
+
+/// Points earned by a phone number with no User row yet (L9).
+model BrandPendingAccrual {
+  id        String   @id @default(cuid())
+  phone     String
+  brandId   String
+  points    Int
+  bookingId String?
+  claimedAt DateTime?
+  claimedBy String?
+  expiresAt DateTime
+  @@index([phone, claimedAt])
+}
+```
+
+---
+
+## Part 3 — the flows
+
+### Earn
+
+1. Booking confirms (or remainder collected, or cafe order paid).
+2. For each `ACTIVE` brand whose `earnBases` includes this event and whose
+   `enabledSports` admits the sport: compute points on **realised payment**.
+3. Multi-sport: pro-rata by slot amount unless the brand says otherwise.
+4. Apply per-txn and per-user-per-month caps, then the brand's **monthly issuance
+   cap** — at the cap, earn stops and an admin alert fires.
+5. Insert ledger row with `maturesAt` = slot end + cancellation window, `expiresAt`
+   = now + `pointExpiryMonths`. Credit `pointsPending`.
+6. One batched push listing every brand credited.
+
+### Maturity and expiry — no new cron
+
+The existing 05:30 `rewards-expire` job gains a brand pass: move `maturesAt <= now`
+from pending to available (writing a `MATURED` row), and expire
+`expiresAt <= now` FIFO. The existing `rewards-alerts` job gains the brand anomaly
+checks. `awakeMinutesPerDay` is unchanged, so `scripts/check-db-cost.ts` stays green.
+
+### Redeem at the outlet
+
+1. Staff opens the till, enters bill amount and receipt number.
+2. Till shows `min(bill × maxRedeemPctOfBill, maxPointsPerRedemption)`.
+3. Customer opens Momentum → the brand card → **Show code**. A 6-digit code,
+   90-second TTL, single use.
+4. Staff types the code. Server validates: code live, brand matches, caps not
+   exceeded, daily limit not hit, balance sufficient.
+5. **Guarded debit** — one conditional `updateMany`. Loses the race or wins it;
+   never both.
+6. `BrandRedemption` CONFIRMED, push to the customer with a "this wasn't me" action.
+7. Till prints/shows: bill ₹1000, points ₹150, collect ₹850.
+
+### Settle
+
+Month end, on demand, no cron: sum CONFIRMED redemptions per brand, apply
+`settlementRatioBps`, produce a statement. Admin-created-booking earns are broken
+out as their own line (F2.3). Brand sees the same numbers on their dashboard.
+
+---
+
+## Part 4 — build order
+
+| Phase | Scope | Why here |
+|---|---|---|
+| 0 | Schema + engine (`lib/brand-points/`) + unit tests | Nothing else can be tested without it |
+| 1 | Admin: brand CRUD, caps, outlets, staff | Needed to configure anything |
+| 2 | Earn hooks into booking/cafe/tournament + maturity in the existing cron | Points start accruing |
+| 3 | Customer wallet: per-brand breakdown, code display | Customer can see value |
+| 4 | Brand till: login, redeem, today's list | The money moves |
+| 5 | Settlement statements + liability dashboard | You get paid |
+| 6 | Alerts, disputes, reversals | Hardening |
+
+Each phase ships to `development` and is promoted only on request.
+
+### Tests that must exist before phase 4 ships
+
+- Concurrent redemption of the same code from two tills → exactly one succeeds.
+- Retry with the same idempotency key → one `BrandRedemption`, not two.
+- Refund after redemption → wallet handled, statement still bills the brand.
+- Monthly issuance cap → earn stops at the cap, does not go negative.
+- Pass-covered booking → zero earn.
+- Multi-sport pro-rata split.
+
+---
+
+## Open questions for the user
+
+1. **Settlement ratio** — is 1:1 actually agreed with anyone, or is it the opening
+   ask? The build is the same either way, but the pitch deck is not.
+2. **Admin-created bookings** — confirm you want these earning, having read F2.
+3. **Brand till surface** — a screen inside the existing mobile app behind a brand
+   login, or a web page they open on the counter tablet? Web is faster to ship and
+   needs no install; the app is harder to phish.
+4. **Brand exit policy** (L10) — convert, honour, or write off?

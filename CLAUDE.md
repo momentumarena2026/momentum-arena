@@ -131,6 +131,10 @@ nothing checks.
 - `docs/PROJECT-CONTEXT.md` — **start here**; whole-codebase orientation (see top of file).
 - `docs/history/` — archived session notes. Point-in-time and often
   overtaken; read for *why*, and trust PROJECT-CONTEXT over them on *what*.
+- `docs/BRAND-COLLAB.md` — Brand Collaboration (**design only, not built**):
+  partner points earned at the arena and spent at a partner's counter. Read
+  Part 0 before touching it — one booking must mint points for N brands, which
+  the live `RewardTransaction` idempotency key forbids.
 - `docs/PASSES.md` — Monthly Passes: schema, pricing bands, court groups,
   purchase/redemption/sharing flows, cash-basis money story, admin ops.
 - `docs/TRUSTED-DEVICES.md` — the 5-tap hidden admin entry allowlist
