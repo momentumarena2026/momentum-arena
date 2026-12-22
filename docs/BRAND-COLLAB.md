@@ -19,6 +19,7 @@ of what was redeemed.
 | **Partner till** | A brand surface **inside the Momentum app**, behind a brand login — not a web page on their tablet. |
 | **Partner exit** | Points live as long as the partnership. It ends, they expire. Stated in the customer T&C. See L10. |
 | **Desk-created earn** | **Still open.** See F2. |
+| **GST** | The `CASH` statement is a tax invoice: partner GSTIN, place of supply, CGST+SGST within UP and IGST outside, gapless per-year invoice numbers. Inclusive-vs-exclusive still open. See Part 3a. |
 
 ---
 
@@ -437,6 +438,18 @@ model BrandSettlementStatement {
   multiplierBps   Int
   mode            BrandSettlementMode
   amountOwedPaise Int   // CASH: rupees owed. KIND: value of goods owed.
+
+  // GST breakdown — CASH only. Either (cgst+sgst) or igst is non-zero,
+  // never both. See Part 3a.
+  taxableValuePaise Int     @default(0)
+  cgstPaise         Int     @default(0)
+  sgstPaise         Int     @default(0)
+  igstPaise         Int     @default(0)
+  totalPayablePaise Int     @default(0)
+  placeOfSupply     String?
+  /// Consecutive per financial year, and gapless. A tax invoice number
+  /// cannot be a cuid and cannot skip.
+  invoiceNo         String? @unique
   status          BrandStatementStatus @default(DRAFT)
   issuedAt        DateTime?
   paidAt          DateTime?
@@ -515,6 +528,69 @@ out as their own line (F2.3). Brand sees the same numbers on their dashboard.
 
 ---
 
+## Part 3a — GST on the settlement
+
+**This is structure, not tax advice. Your CA confirms the SAC code and the
+inclusive/exclusive question before the first invoice goes out.**
+
+When a partner settles in `CASH`, we are not discounting anything — we are
+supplying them a service and billing for it. That makes the monthly statement a
+**tax invoice**, not a summary, and it carries obligations the current design
+did not have.
+
+**Our GSTIN is `09AFWFS2503M1ZB`, and it is hardcoded in two places already** —
+`app/api/invoice/route.ts:20` and `app/api/cafe-invoice/route.ts:12`. Brand
+statements would make it three. Extract it to one constant (or an
+`ArenaSettings` row) in the same commit that adds the third use, or the next
+time the registration changes someone finds two of the three.
+
+### Intra-state or inter-state, and why the prefix matters
+
+`09` is Uttar Pradesh. The split follows the **place of supply**, which for a
+service to a registered business is their registered location:
+
+| Partner's state | Tax |
+|---|---|
+| Uttar Pradesh (`09…`) | CGST 9% + SGST 9% |
+| Anywhere else | IGST 18% |
+
+Both come to 18%, so the total is the same and it is tempting to skip the
+distinction. Don't — they are different ledgers in the return, and a year of
+invoices filed under the wrong head is an unpleasant correction. Derive it from
+the partner's GSTIN prefix, store it on the statement, and never recompute it
+from today's config when reprinting an old invoice.
+
+### The ₹18 question that belongs in the contract
+
+The agreed deal says the partner settles ₹150 on ₹150 of coins redeemed. **Is
+that ₹150 inclusive or exclusive of GST?**
+
+| | Inclusive | Exclusive |
+|---|---|---|
+| Partner pays | ₹150.00 | ₹177.00 |
+| We keep | ₹127.12 | ₹150.00 |
+| We remit | ₹22.88 | ₹27.00 |
+
+Nearly ₹23 per ₹150 — about 15% of the revenue — turns on a sentence nobody has
+written yet. The existing cafe and booking invoices are **inclusive**, so that is
+the house convention and the sensible default, but a B2B counterparty who can
+claim input credit will usually expect exclusive and will not think to say so.
+Settle it in writing per partner; store it as `gstInclusive`.
+
+`KIND` settlement is not simpler, it is harder: a barter of services is still two
+taxable supplies, each side invoicing the other. If a partner wants `KIND`, get
+the CA involved before signing, not after.
+
+### Invoice numbering
+
+A tax invoice number must be **consecutive within the financial year and
+gapless**. A cuid will not do, and neither will "statement id". That means a real
+sequence (`MA/BRD/26-27/0001`), allocated only when a statement moves from
+`DRAFT` to `ISSUED`, never at draft time — otherwise an abandoned draft burns a
+number and leaves a hole. Cancel by credit note; never delete and never reuse.
+
+---
+
 ## Part 4 — build order
 
 | Phase | Scope | Why here |
@@ -524,7 +600,7 @@ out as their own line (F2.3). Brand sees the same numbers on their dashboard.
 | 2 | Earn hooks into booking/cafe/tournament + maturity in the existing cron | Points start accruing |
 | 3 | Customer wallet: per-brand breakdown, code display | Customer can see value |
 | 4 | Brand surface **in the Momentum app**: brand login, redeem, today's list | The money moves |
-| 5 | Settlement statements + liability dashboard | You get paid |
+| 5 | Settlement statements, GST tax invoice, liability dashboard | You get paid, and legally |
 | 6 | Alerts, disputes, reversals | Hardening |
 
 Each phase ships to `development` and is promoted only on request.
@@ -542,6 +618,7 @@ Each phase ships to `development` and is promoted only on request.
 
 ## Open questions for the user
 
-1. **Admin-created bookings** — the only one still open. See F2 and the
-   reconciliation note there.
+1. **Admin-created bookings** — see F2 and the reconciliation note there.
+2. **Is the settlement multiplier GST-inclusive or exclusive?** Part 3a. Worth
+   about 15% of the revenue and it belongs in the partner contract, not in code.
 3. **Desk-created bookings** — see the note below; your call.
